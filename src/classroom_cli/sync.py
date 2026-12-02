@@ -6,6 +6,9 @@ from .courses import list_courses
 from .rpc import JST, ClassroomRpc, collect_stream
 
 FULL_EVERY = timedelta(days=1)
+# 毎日の自動の全件取得でコメントを見直す期間。全部の投稿を見直すと初回と同じだけかかるので絞る
+DAILY_COMMENT_DAYS = 60
+BATCH = 60
 
 
 def _now() -> datetime:
@@ -29,14 +32,17 @@ def sync(full: bool = False, wait_seconds: float = 0) -> dict:
         data = store.load()
         last_full = _parse(data.get("last_full"))
         # 消えた投稿と、古い投稿に付いたコメントは全件取得でしか分からないので、1日1回は回す
-        full = full or last_full is None or _now() - last_full > FULL_EVERY
+        # 全部のコメントを取り直すのは、初回と、利用者が --full を指定したときだけ
+        deep = full or last_full is None
+        full = deep or _now() - last_full > FULL_EVERY
         with browser.logged_in_page() as page:
-            result = _sync(page, data, full)
+            result = _sync(page, data, full, deep)
         store.save(data)
         return result
 
 
-def _sync(page, data: dict, full: bool) -> dict:
+def _sync(page, data: dict, full: bool, deep: bool = None) -> dict:
+    deep = full if deep is None else deep
     now = _now()
     courses = list_courses(page)
     if not courses:
@@ -69,21 +75,16 @@ def _sync(page, data: dict, full: bool) -> dict:
         alive = {c["id"] for c in courses}
         posts = {pid: p for pid, p in posts.items() if p["course_id"] in alive}
 
-    recent = (now - timedelta(days=settings.comment_days)).isoformat()
+    days = DAILY_COMMENT_DAYS if full else settings.comment_days
+    recent = (now - timedelta(days=days)).isoformat()
     comment_targets = [pid for pid, p in posts.items()
-                       if full or pid in changed or p["date"] >= recent]
-    if comment_targets:
-        log.info(f"コメント: {len(comment_targets)}件の投稿を確認")
-        keys = [(pid, posts[pid]["course_id"]) for pid in comment_targets]
-        for pid, comments in rpc.comments_many(keys).items():
-            posts[pid]["comments"] = comments
+                       if deep or pid in changed or p["date"] >= recent]
+    for pid, comments in _batched("コメント", rpc.comments_many, posts, comment_targets):
+        posts[pid]["comments"] = comments
 
     material_targets = [pid for pid, p in posts.items() if "materials" not in p]
-    if material_targets:
-        log.info(f"添付: {len(material_targets)}件の投稿を確認")
-        keys = [(pid, posts[pid]["course_id"]) for pid in material_targets]
-        for pid, materials in rpc.materials_many(keys).items():
-            posts[pid]["materials"] = materials
+    for pid, materials in _batched("添付", rpc.materials_many, posts, material_targets):
+        posts[pid]["materials"] = materials
 
     users: dict = data["users"]
     wanted = set()
@@ -102,6 +103,15 @@ def _sync(page, data: dict, full: bool) -> dict:
         data["last_full"] = now.isoformat()
     return {"full": full, "courses": len(courses), "posts": len(posts),
             "new": added, "changed": len(changed)}
+
+
+def _batched(label: str, fetch, posts: dict, targets: list):
+    """投稿1件に1リクエストかかるので、進み具合を出しながら少しずつ取る。"""
+    total = len(targets)
+    for i in range(0, total, BATCH):
+        keys = [(pid, posts[pid]["course_id"]) for pid in targets[i:i + BATCH]]
+        yield from fetch(keys).items()
+        log.info(f"  {label}: {min(i + BATCH, total)}/{total}件")
 
 
 def refresh_if_stale(max_minutes: float, wait_seconds: float = 120) -> str:

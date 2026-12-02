@@ -169,3 +169,24 @@ def test_course_links_from_html():
         got = {c["id"]: c["name"] for c in list_courses(page)}
         b_.close()
     assert got == {CID_A: "数学Ⅱ", CID_B: "物理基礎"}
+
+
+def test_daily_full_skips_old_comments():
+    import classroom_cli.sync as s
+    courses = [{"id": CID_A, "name": "数学Ⅱ", "slug": _slug(CID_A), "url": "u"}]
+    fake = FakeRpc(streams={CID_A: [_stream_item("30", CID_A, _ms(100), _ms(100), "7", "昔の連絡"),
+                                    _stream_item("31", CID_A, _ms(3), _ms(3), "7", "最近の連絡")]},
+                   comments={"30": [{"id": "c", "date": "2026-01-01T00:00:00+09:00", "sender": "7", "text": "古いコメント"}]},
+                   users={"7": "先生A"})
+    data = json.loads(json.dumps(store.EMPTY))
+    _run_sync(fake, courses, data, full=True)  # 初回は全部見る
+    assert fake.calls["comments"] == 2
+    fake.calls = {"comments": 0, "materials": 0}
+    orig = s.ClassroomRpc, s.list_courses
+    s.ClassroomRpc, s.list_courses = (lambda page, n: fake), (lambda page: courses)
+    try:
+        s._sync(None, data, full=True, deep=False)  # 毎日の自動の全件取得
+    finally:
+        s.ClassroomRpc, s.list_courses = orig
+    assert fake.calls == {"comments": 1, "materials": 0}
+    assert data["posts"]["30"]["comments"][0]["text"] == "古いコメント"  # 見直さなくても消えない
