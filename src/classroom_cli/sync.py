@@ -20,40 +20,48 @@ def _parse(value):
         return None
 
 
-def age_minutes(data: dict):
-    updated = _parse(data.get("updated_at"))
-    return None if updated is None else (_now() - updated).total_seconds() / 60
-
-
-def sync(full: bool = False, wait_seconds: float = 0) -> dict:
+def sync(full: bool = False, wait_seconds: float = 0, only: set | None = None) -> dict:
+    """only にクラス ID を渡すと、そのクラスだけ差分で取り直す（選んでいないクラスでもよい）。"""
     with store.sync_lock(wait_seconds=wait_seconds):
         data = store.load()
-        last_full = _parse(data.get("last_full"))
-        # 消えた投稿と、古い投稿に付いたコメントは全件取得でしか分からないので、1日1回は回す
-        # 全部のコメントを取り直すのは、初回と、利用者が --full を指定したときだけ
-        deep = full or last_full is None
-        full = deep or _now() - last_full > FULL_EVERY
+        if only:
+            full = deep = False
+        else:
+            last_full = _parse(data.get("last_full"))
+            # 消えた投稿を見つけるのは全件取得だけなので、1日1回は回す。
+            # 全部のコメントを取り直すのは、初回と、利用者が --full を指定したときだけ
+            deep = full or last_full is None
+            full = deep or _now() - last_full > FULL_EVERY
         with browser.logged_in_page() as page:
-            result = _sync(page, data, full, deep)
+            result = _sync(page, data, full, deep, only)
         store.save(data)
         return result
 
 
-def _sync(page, data: dict, full: bool, deep: bool = None) -> dict:
+def _sync(page, data: dict, full: bool, deep: bool = None, only: set | None = None) -> dict:
     deep = full if deep is None else deep
     now = _now()
-    courses = list_courses(page)
-    if not courses:
-        raise RuntimeError("クラスが1つも見つかりませんでした（ホーム画面の形が変わった可能性があります）。")
-    selected = data.get("selected")
-    active = [c for c in courses if selected is None or c["id"] in selected]
+    if only:
+        # クラスの一覧はもう知っているので、ホーム画面のリンクを待たない
+        courses = None
+        active = [data["courses"][cid] for cid in sorted(only) if cid in data["courses"]]
+    else:
+        courses = list_courses(page)
+        if not courses:
+            raise RuntimeError("クラスが1つも見つかりませんでした（ホーム画面の形が変わった可能性があります）。")
+        selected = data.get("selected")
+        active = [c for c in courses if selected is None or c["id"] in selected]
+    active_ids = {c["id"] for c in active}
     rpc = ClassroomRpc(page, settings.concurrency)
     old_posts: dict = data["posts"]
-    posts: dict[str, dict] = {}
+    # 今回取りに行かないクラスの投稿は、そのまま残す（選んでいないクラスも、聞かれたときに一から取らずに済む）
+    posts: dict[str, dict] = {pid: p for pid, p in old_posts.items() if p.get("course_id") not in active_ids}
+    if full and courses:
+        alive = {c["id"] for c in courses}
+        posts = {pid: p for pid, p in posts.items() if p.get("course_id") in alive}
     changed: set[str] = set()
 
-    log.info(f"{'全件' if full else '差分'}取得: {len(active)}クラス")
-    # 選んでいないクラスの投稿は、ここで集め直さないので手元から消える
+    log.info(f"{'全件' if full else '差分'}取得: " + "、".join(c["name"] for c in active))
     for course in active:
         cid = course["id"]
         previous = {pid: p for pid, p in old_posts.items() if p.get("course_id") == cid}
@@ -71,19 +79,15 @@ def _sync(page, data: dict, full: bool, deep: bool = None) -> dict:
             posts[pid] = post
         log.info(f"  {course['name']}: {len(got)}件")
 
-    # 全件取得で Classroom から消えていたクラスの投稿は、そのクラスごと落とす
-    if full:
-        alive = {c["id"] for c in active}
-        posts = {pid: p for pid, p in posts.items() if p["course_id"] in alive}
-
     # 毎日の全件取得の目的は消えた投稿の確認（一覧を読むだけで済む）。コメントは差分と同じ範囲しか見ない
     recent = (now - timedelta(days=settings.comment_days)).isoformat()
-    comment_targets = [pid for pid, p in posts.items()
-                       if deep or pid in changed or p["date"] >= recent]
+    mine = [pid for pid, p in posts.items() if p["course_id"] in active_ids]
+    comment_targets = [pid for pid in mine
+                       if deep or pid in changed or posts[pid]["date"] >= recent]
     for pid, comments in _batched("コメント", rpc.comments_many, posts, comment_targets):
         posts[pid]["comments"] = comments
 
-    material_targets = [pid for pid, p in posts.items() if "materials" not in p]
+    material_targets = [pid for pid in mine if "materials" not in posts[pid]]
     for pid, materials in _batched("添付", rpc.materials_many, posts, material_targets):
         posts[pid]["materials"] = materials
 
@@ -97,11 +101,15 @@ def _sync(page, data: dict, full: bool, deep: bool = None) -> dict:
         users.update(rpc.users(wanted[i:i + 100]))
 
     added = len(set(posts) - set(old_posts))
-    data["courses"] = {c["id"]: c for c in courses}
+    if courses:
+        data["courses"] = {c["id"]: c for c in courses}
     data["posts"] = posts
-    data["updated_at"] = now.isoformat()
-    if full:
-        data["last_full"] = now.isoformat()
+    for cid in active_ids:
+        data["synced"][cid] = now.isoformat()
+    if not only:
+        data["updated_at"] = now.isoformat()
+        if full:
+            data["last_full"] = now.isoformat()
     return {"full": full, "courses": len(active), "posts": len(posts),
             "new": added, "changed": len(changed)}
 
@@ -126,14 +134,40 @@ def _batched(label: str, fetch, posts: dict, targets: list):
         log.info(f"  {label}: {min(i + BATCH, total)}/{total}件")
 
 
-def refresh_if_stale(max_minutes: float, wait_seconds: float = 120) -> str:
-    """古ければ取り直す。失敗しても手元のデータで答えられるよう、例外ではなく注記を返す。"""
+def _stale(value, max_minutes: float) -> bool:
+    dt = _parse(value)
+    return dt is None or (_now() - dt).total_seconds() / 60 >= max_minutes
+
+
+def ensure_fresh(course: str | None = None, post_id: str | None = None, wait_seconds: float = 120) -> str:
+    """問い合わせの前に呼ぶ。クラスが分かっていればそのクラスだけ、分からなければ選んだクラス全部を見る。"""
+    from .query import match_courses
     data = store.load()
-    age = age_minutes(data)
-    if age is not None and age < max_minutes:
-        return ""
+    ids = None
+    if post_id:
+        post = data["posts"].get(str(post_id).lstrip("#"))
+        ids = {post["course_id"]} if post else None
+    elif course:
+        # 知らない名前なら、クラスの一覧ごと取り直す（新しいクラスかもしれない）
+        ids = match_courses(data, course) or None
+    return refresh_if_stale(settings.stale_minutes, wait_seconds, ids)
+
+
+def refresh_if_stale(max_minutes: float, wait_seconds: float = 120, course_ids: set | None = None) -> str:
+    """古ければ取り直す。course_ids を渡すと、そのうち古いクラスだけを取り直す。
+    失敗しても手元のデータで答えられるよう、例外ではなく注記を返す。"""
+    data = store.load()
+    if course_ids:
+        stale = {cid for cid in course_ids if _stale(data["synced"].get(cid), max_minutes)}
+        if not stale:
+            return ""
+        kwargs = {"only": stale}
+    else:
+        if not _stale(data.get("updated_at"), max_minutes):
+            return ""
+        kwargs = {}
     try:
-        sync(wait_seconds=wait_seconds)
+        sync(wait_seconds=wait_seconds, **kwargs)
         return ""
     except browser.NeedLogin as e:
         return f"（取り直せませんでした: {e} 手元のデータで答えます）"

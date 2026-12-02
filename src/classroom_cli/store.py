@@ -7,7 +7,9 @@ from .config import settings
 
 EMPTY = {"courses": {}, "posts": {}, "users": {}, "updated_at": None, "last_full": None,
          # 同期するクラスの ID。None なら全部
-         "selected": None}
+         "selected": None,
+         # クラスごとの最終取得日時。クラスを指定した問い合わせでは、そのクラスだけ古さを見る
+         "synced": {}}
 
 
 def load() -> dict:

@@ -6,9 +6,9 @@ from . import sync as syncer
 from .config import settings
 
 
-def _data(args) -> dict:
+def _data(args, course=None, post_id=None) -> dict:
     if not args.offline:
-        note = syncer.refresh_if_stale(settings.stale_minutes, wait_seconds=30)
+        note = syncer.ensure_fresh(course=course, post_id=post_id, wait_seconds=30)
         if note:
             log.info(note)
     return store.load()
@@ -73,12 +73,12 @@ def cmd_use(args):
             ids |= hit
         _save_selected(sorted(ids))
         print("同期するクラス: " + "、".join(data["courses"][i]["name"] for i in sorted(ids)))
-        print("次の取得から反映されます。外したクラスの投稿は手元から消えます。")
+        print("次の取得から反映されます。外したクラスは、そのクラスについて聞いたときだけ取りに行きます。")
         return
     log.info("クラスの一覧を読んでいます…")
     courses = syncer.fetch_courses()
     _choose(courses, data.get("selected"))
-    print("次の取得から反映されます。外したクラスの投稿は手元から消えます。")
+    print("次の取得から反映されます。外したクラスは、そのクラスについて聞いたときだけ取りに行きます。")
 
 
 def cmd_sync(args):
@@ -88,24 +88,25 @@ def cmd_sync(args):
 
 
 def cmd_courses(args):
-    print(query.courses(_data(args)))
+    data = store.load()
+    print(query.courses(data if data["courses"] else _data(args)))
 
 
 def cmd_news(args):
-    print(query.list_posts(_data(args), course=args.course, since=args.since,
+    print(query.list_posts(_data(args, course=args.course), course=args.course, since=args.since,
                            limit=args.limit, offset=args.offset))
 
 
 def cmd_show(args):
-    print(query.get_post(_data(args), args.post_id))
+    print(query.get_post(_data(args, post_id=args.post_id), args.post_id))
 
 
 def cmd_search(args):
-    print(query.search(_data(args), " ".join(args.words), course=args.course, limit=args.limit))
+    print(query.search(_data(args, course=args.course), " ".join(args.words), course=args.course, limit=args.limit))
 
 
 def cmd_files(args):
-    print(query.find_materials(_data(args), " ".join(args.words) or None, course=args.course,
+    print(query.find_materials(_data(args, course=args.course), " ".join(args.words) or None, course=args.course,
                                kind=args.kind, limit=args.limit))
 
 

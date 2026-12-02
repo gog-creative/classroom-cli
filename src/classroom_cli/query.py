@@ -56,9 +56,15 @@ def _ago(value, now) -> str:
     return f"{minutes // (60 * 24)}日前"
 
 
-def _header(data: dict, now: datetime) -> str:
+def _header(data: dict, now: datetime, ids: Optional[set] = None) -> str:
     today = f"{now.year}-{now.month:02d}-{now.day:02d}({_WEEKDAYS[now.weekday()]}) {now.strftime('%H:%M')}"
-    return f"今日={today} / データ最終更新={_ago(data.get('updated_at'), now)}"
+    if ids:
+        # 絞り込んだクラスのうち、いちばん古い取得日時
+        times = [data.get("synced", {}).get(cid) for cid in ids]
+        updated = None if not all(times) else min(times)
+    else:
+        updated = data.get("updated_at")
+    return f"今日={today} / データ最終更新={_ago(updated, now)}"
 
 
 def _sender(data: dict, sender_id: str) -> str:
@@ -151,7 +157,7 @@ def list_posts(data: dict, course: Optional[str] = None, since: Optional[str] = 
         head += f" / クラス「{course}」"
     if since:
         head += f" / {since} 以降"
-    lines = [head, _header(data, now) + f" / 該当{len(posts)}件", ""]
+    lines = [head, _header(data, now, match_courses(data, course)) + f" / 該当{len(posts)}件", ""]
     page = posts[offset:offset + limit]
     if not page:
         lines.append("該当する投稿はありません。")
@@ -188,7 +194,7 @@ def search(data: dict, query: str, course: Optional[str] = None, limit: int = 20
                                   + [c["text"] for c in comments] + names))
         if all(t in haystack for t in terms):
             hits.append(p)
-    lines = [f"「{query}」の検索結果 {len(hits)}件（新しい順）", _header(data, now), ""]
+    lines = [f"「{query}」の検索結果 {len(hits)}件（新しい順）", _header(data, now, match_courses(data, course)), ""]
     if not hits:
         lines.append("見つかりませんでした。言い換え（略称・漢字とかな）や、クラスの絞り込みを外して試してください。")
     for p in hits[:limit]:
@@ -273,7 +279,7 @@ def find_materials(data: dict, query: Optional[str] = None, course: Optional[str
             if all(t in name or t in context for t in terms):
                 rows.append((p, m))
     head = "資料" + (f"「{query}」" if query else "") + f" {len(rows)}件（新しい順）"
-    lines = [head, _header(data, now), ""]
+    lines = [head, _header(data, now, match_courses(data, course)), ""]
     if not rows:
         lines.append("見つかりませんでした。")
         pending = sum(1 for p in data["posts"].values() if "materials" not in p)

@@ -206,11 +206,13 @@ def test_only_selected_courses_are_synced():
     assert set(data["posts"]) == {"40", "41"}
 
     data["selected"] = [CID_A]
+    data["synced"][CID_B] = "2020-01-01T00:00:00+09:00"
     asked.clear()
     r = _run_sync(fake, courses, data, full=False)
     assert asked == [CID_A] and r["courses"] == 1
-    assert set(data["posts"]) == {"40"}            # 外したクラスの投稿は消える
+    assert data["posts"]["41"]["text"] == "**体育の連絡**"  # 外したクラスの投稿は更新しないが残す
     assert set(data["courses"]) == {CID_A, CID_B}  # 一覧には残る（選び直せるように）
+    assert data["synced"][CID_B] == "2020-01-01T00:00:00+09:00"  # 取りに行っていないクラスの鮮度は動かさない
     out = query.courses(data)
     assert "数学Ⅱ" in out and "同期していないクラス 1件: 体育" in out
 
@@ -227,3 +229,52 @@ def test_choose_by_number(monkeypatch, capsys):
     monkeypatch.setattr("builtins.input", lambda prompt="": "all")
     cli._choose(courses, [CID_B])
     assert store.load()["selected"] is None
+
+
+
+def test_sync_only_one_course():
+    import classroom_cli.sync as s
+    courses = [{"id": CID_A, "name": "数学Ⅱ", "slug": _slug(CID_A), "url": "u"},
+               {"id": CID_B, "name": "音楽", "slug": _slug(CID_B), "url": "u"}]
+    fake = FakeRpc(streams={CID_A: [_stream_item("50", CID_A, _ms(1), _ms(1), "7", "数学")],
+                            CID_B: [_stream_item("51", CID_B, _ms(1), _ms(1), "7", "音楽の課題")]},
+                   users={"7": "先生A"})
+    data = json.loads(json.dumps(store.EMPTY))
+    _run_sync(fake, courses, data, full=True)
+    before = dict(data)
+    fake.streams[CID_B].append(_stream_item("52", CID_B, _ms(0), _ms(0), "7", "リコーダーのテスト"))
+    asked = []
+    orig = fake.stream_page
+    fake.stream_page = lambda cid, **kw: (asked.append(cid), orig(cid, **kw))[1]
+    fake.calls = {"comments": 0, "materials": 0}
+    orig_rpc, orig_list = s.ClassroomRpc, s.list_courses
+    s.ClassroomRpc = lambda page, n: fake
+    s.list_courses = lambda page: (_ for _ in ()).throw(AssertionError("一覧は読まない"))
+    try:
+        s._sync(None, data, full=False, deep=False, only={CID_B})
+    finally:
+        s.ClassroomRpc, s.list_courses = orig_rpc, orig_list
+    assert asked == [CID_B]
+    assert set(data["posts"]) == {"50", "51", "52"}
+    assert fake.calls == {"comments": 2, "materials": 1}  # 音楽の投稿だけ
+    assert data["updated_at"] == before["updated_at"]  # 全体の鮮度は動かさない
+
+
+def test_ensure_fresh_picks_course(monkeypatch):
+    import classroom_cli.sync as s
+    data = json.loads(json.dumps(store.EMPTY))
+    data["courses"] = {CID_A: {"id": CID_A, "name": "数学Ⅱ", "url": "u"},
+                       CID_B: {"id": CID_B, "name": "音楽", "url": "u"}}
+    now = s._now().isoformat()
+    data["updated_at"] = now
+    data["synced"] = {CID_A: now, CID_B: "2020-01-01T00:00:00+09:00"}
+    data["posts"] = {"60": {"id": "60", "course_id": CID_A, "date": now}}
+    store.save(data)
+    calls = []
+    monkeypatch.setattr(s, "sync", lambda **kw: calls.append(kw))
+    s.ensure_fresh(course="音楽")
+    s.ensure_fresh(course="数学")       # 新しいので取りに行かない
+    s.ensure_fresh(post_id="60")        # 数学の投稿なので取りに行かない
+    s.ensure_fresh()                    # 全体も新しい
+    s.ensure_fresh(course="美術")       # 知らないクラスは一覧ごと（全体が新しければ何もしない）
+    assert calls == [{"wait_seconds": 120, "only": {CID_B}}]

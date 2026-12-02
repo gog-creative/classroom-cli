@@ -10,13 +10,12 @@ from mcp.server.fastmcp import FastMCP
 
 from . import query, store
 from . import sync as syncer
-from .config import settings
 
 mcp = FastMCP("classroom")
 
 
-async def _data() -> tuple[dict, str]:
-    note = await to_thread(syncer.refresh_if_stale, settings.stale_minutes)
+async def _data(course: Optional[str] = None, post_id: Optional[str] = None) -> tuple[dict, str]:
+    note = await to_thread(syncer.ensure_fresh, course, post_id)
     return store.load(), note
 
 
@@ -26,33 +25,36 @@ def _with(note: str, text: str) -> str:
 
 @mcp.tool()
 async def list_courses() -> str:
-    """参加している Classroom のクラス一覧（投稿数と最新の投稿日時つき）。"""
-    data, note = await _data()
+    """参加している Classroom のクラス一覧（投稿数と最新の投稿日時つき）。
+    ほかの道具の course に渡すクラス名を確かめるのに使う。投稿は取り直さない。"""
+    data, note = store.load(), ""
+    if not data["courses"]:
+        data, note = await _data()
     return _with(note, query.courses(data))
 
 
 @mcp.tool()
 async def list_posts(course: Optional[str] = None, since: Optional[str] = None,
                      limit: int = 20, offset: int = 0) -> str:
-    """Classroom のお知らせ・課題・資料の投稿を、全クラス横断で新しい順に返す。
-    course はクラス名の一部（例「数学」）で絞り込み。since は日付（例 '2026-12-01'）でその日以降。
-    1件ごとに日時・クラス・投稿者・コメント数・添付・本文の冒頭。全文は get_post。"""
-    data, note = await _data()
+    """Classroom のお知らせ・課題・資料の投稿を新しい順に返す。
+    course はクラス名の一部（例「数学」）。**特定の教科の話なら必ず指定する** ―― そのクラスだけを取り直すので速い。
+    since は日付（例 '2026-12-01'）でその日以降。1件ごとに日時・クラス・投稿者・コメント数・添付・本文の冒頭。全文は get_post。"""
+    data, note = await _data(course=course)
     return _with(note, query.list_posts(data, course=course, since=since, limit=limit, offset=offset))
 
 
 @mcp.tool()
 async def search_posts(query_text: str, course: Optional[str] = None, limit: int = 20) -> str:
     """投稿の本文・タイトル・コメント・添付のファイル名を部分一致で検索する（空白区切りは AND）。
-    一致した箇所の抜き書きも返す。全文は get_post。"""
-    data, note = await _data()
+    一致した箇所の抜き書きも返す。教科が分かっていれば course（クラス名の一部）を指定すると速い。全文は get_post。"""
+    data, note = await _data(course=course)
     return _with(note, query.search(data, query_text, course=course, limit=limit))
 
 
 @mcp.tool()
 async def get_post(post_id: str) -> str:
     """投稿1件の全文・添付（名前・URL・file_id）・コメントを返す。"""
-    data, note = await _data()
+    data, note = await _data(post_id=post_id)
     return _with(note, query.get_post(data, post_id))
 
 
@@ -61,8 +63,8 @@ async def find_materials(query_text: Optional[str] = None, course: Optional[str]
                          kind: Optional[str] = None, limit: int = 30) -> str:
     """授業の資料（添付ファイル・リンク・動画・フォーム）を全クラス横断で探す。
     ファイル名と、その投稿の本文の両方で当てる。kind は drive / youtube / link / form。
-    中身が要るときは download_material に file_id を渡す。"""
-    data, note = await _data()
+    教科が分かっていれば course（クラス名の一部）を指定すると速い。中身が要るときは download_material に file_id を渡す。"""
+    data, note = await _data(course=course)
     return _with(note, query.find_materials(data, query_text, course=course, kind=kind, limit=limit))
 
 
