@@ -26,10 +26,21 @@ def _filename(headers: dict) -> str:
     value = headers.get("content-disposition") or ""
     if not value:
         return ""
+    # 日本語の名前は filename* に入り、filename の方は "___.pdf" のような代わりの名前になっていることがある
+    m = re.search(r"filename\*\s*=\s*([\w-]+)'[^']*'([^;]+)", value, re.I)
+    if m:
+        try:
+            return unquote(m.group(2).strip().strip('"'), encoding=m.group(1))
+        except LookupError:
+            pass
     msg = email.message.Message()
     msg["content-disposition"] = value
     name = msg.get_filename() or ""
-    return unquote(name[7:]) if name.startswith("UTF-8''") else name
+    # UTF-8 のまま送られた名前は、1バイトずつの文字として届いて化ける
+    try:
+        return name.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return name
 
 
 def _safe(name: str) -> str:
@@ -66,7 +77,8 @@ def download(file_id: str, mime: str = "", name: str = "", out_dir: Path | None 
             body = resp.body()
     if len(body) > MAX_BYTES:
         raise DownloadError("大きすぎます。ブラウザで開いてください。")
-    filename = _filename(resp.headers) or name or file_id
+    # Classroom が持っている名前（一覧に出ているもの）を優先する。Drive の応答の名前は形式によって化ける
+    filename = name or _filename(resp.headers) or file_id
     if mime in _EXPORT and not filename.lower().endswith(".pdf"):
         filename += ".pdf"
     out_dir = out_dir or settings.downloads

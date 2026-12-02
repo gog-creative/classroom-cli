@@ -297,3 +297,13 @@ def test_list_shows_material_names():
     out = query.list_posts(data)
     line = [l for l in out.splitlines() if l.startswith("  添付:")]
     assert line == ["  添付: リコーダー運指表.pdf / アルトリコーダー 模範演奏 第3楽章までの通し練習用（ゆっく…（動画） / www.example.com（リンク） / ほか1件"]
+
+
+def test_japanese_download_filenames():
+    from classroom_cli.download import _filename, _safe
+    star = "attachment; filename=\"___.pdf\"; filename*=UTF-8''%E5%AE%9F%E9%A8%93%E3%83%97%E3%83%AA%E3%83%B3%E3%83%88.pdf"
+    assert _filename({"content-disposition": star}) == "実験プリント.pdf"
+    raw = 'attachment; filename="' + "実験プリント.pdf".encode().decode("latin-1") + '"'
+    assert _filename({"content-disposition": raw}) == "実験プリント.pdf"
+    assert _filename({"content-disposition": 'attachment; filename="plain.pdf"'}) == "plain.pdf"
+    assert _safe("第3回：実験/まとめ?.pdf") == "第3回：実験_まとめ_.pdf"
