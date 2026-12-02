@@ -5,6 +5,7 @@
 以後はプロファイルに残った Cookie で入る。
 """
 import sys
+import threading
 import time
 from contextlib import contextmanager
 from urllib.parse import urlparse
@@ -58,26 +59,82 @@ def _on_classroom(page) -> bool:
         return False
 
 
-def login(timeout_minutes: float = 10) -> None:
-    """画面を出して、本人にログインしてもらう。Classroom のホームに着いたら閉じる。"""
+def _host(page) -> str:
+    try:
+        return urlparse(page.url).hostname or ""
+    except PlaywrightError:
+        return ""
+
+
+def _short(url: str) -> str:
+    parsed = urlparse(url)
+    return f"{parsed.hostname or ''}{parsed.path}"
+
+
+def login(timeout_minutes: float = 15) -> None:
+    """画面を出して、本人にログインしてもらう。Classroom に着いたら閉じる。
+
+    ログインの途中で別のタブや窓が開く学校があるので、開いている全部のタブを見る。
+    自動で判定できない画面の形もありうるので、Enter でも先へ進めるようにしてある。
+    """
+    entered = threading.Event()
+
+    def wait_enter():
+        try:
+            input()
+        except EOFError:
+            return
+        entered.set()
+
     with sync_playwright() as pw:
         context = _launch(pw, headless=False)
         try:
             page = context.pages[0] if context.pages else context.new_page()
             page.goto(HOME_URL, wait_until="domcontentloaded", timeout=60_000)
             log.info("開いたブラウザで、学校の Google アカウントにログインしてください。")
-            log.info("Classroom のホーム画面が出たら、自動で閉じます。")
+            log.info("Classroom のホーム画面が出たら自動で閉じます。閉じないときは、ここで Enter を押してください。")
+            threading.Thread(target=wait_enter, daemon=True).start()
             deadline = time.monotonic() + timeout_minutes * 60
+            last_seen = ""
             while time.monotonic() < deadline:
-                if _on_classroom(page):
-                    # Cookie がディスクに書かれるのを少し待つ
-                    page.wait_for_timeout(2000)
-                    log.info("ログインできました。")
-                    return
-                page.wait_for_timeout(1000)
-            raise TimeoutError(f"{timeout_minutes:.0f}分以内にログインが終わりませんでした。")
+                pages = [p for p in context.pages if not p.is_closed()]
+                seen = " / ".join(_short(p.url) for p in pages)
+                if seen != last_seen:
+                    log.info(f"  いまの画面: {seen or '（タブなし）'}")
+                    last_seen = seen
+                if any(_on_classroom(p) for p in pages):
+                    break
+                if entered.is_set():
+                    break
+                (pages[0] if pages else page).wait_for_timeout(1000)
+            else:
+                raise TimeoutError(f"{timeout_minutes:.0f}分以内にログインが終わりませんでした。")
+
+            # 本当に入れたかは、新しいタブで Classroom を開き直して確かめる
+            check = context.new_page()
+            check.goto(HOME_URL, wait_until="domcontentloaded", timeout=60_000)
+            for _ in range(30):
+                if _on_classroom(check) or _host(check) == "classroom.google.com" and _has_courses(check):
+                    break
+                check.wait_for_timeout(500)
+            if _host(check) != "classroom.google.com":
+                raise RuntimeError(f"まだログインできていないようです（開き直すと {_short(check.url)} に飛ばされました）。"
+                                   "もう一度 classroom login を試してください。")
+            if not _on_classroom(check):
+                log.info("  注意: Classroom には入れましたが、取得に使う画面の情報が見つかりません。"
+                         "このまま取得を試します。")
+            # Cookie がディスクに書かれるのを少し待つ
+            check.wait_for_timeout(2000)
+            log.info("ログインできました。")
         finally:
             context.close()
+
+
+def _has_courses(page) -> bool:
+    try:
+        return bool(page.evaluate("() => !!document.querySelector('a[href*=\"/c/\"]')"))
+    except PlaywrightError:
+        return False
 
 
 @contextmanager
@@ -87,13 +144,16 @@ def logged_in_page(headless: bool = True):
         try:
             page = context.pages[0] if context.pages else context.new_page()
             page.goto(HOME_URL, wait_until="domcontentloaded", timeout=60_000)
-            for _ in range(20):
+            for _ in range(40):
                 if _on_classroom(page):
                     break
-                if (urlparse(page.url).hostname or "").startswith("accounts."):
+                if _host(page).startswith("accounts.") or _host(page).startswith("login."):
                     raise NeedLogin()
                 page.wait_for_timeout(500)
             else:
+                if _host(page) == "classroom.google.com":
+                    raise RuntimeError("Classroom には入れましたが、取得に使う画面の情報（WIZ_global_data）が"
+                                       "見つかりません。Google の画面の作りが変わった可能性があります。")
                 raise NeedLogin()
             yield page
         finally:
