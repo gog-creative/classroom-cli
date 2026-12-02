@@ -1,0 +1,24 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "classroom-cli"
+version = "0.1.0"
+description = "自分の Google Classroom のお知らせと資料を、手元で読む・探すための CLI と MCP サーバー"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "playwright>=1.45",
+    "beautifulsoup4",
+    "lxml",
+    # 2.0.0 で mcp.server.fastmcp が無くなった
+    "mcp>=1.2,<2",
+]
+
+[project.scripts]
+classroom = "classroom_cli.cli:main"
+classroom-mcp = "classroom_cli.mcp_server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/classroom_cli"]

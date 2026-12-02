@@ -1,0 +1,171 @@
+"""Google につながずに確かめられる部分の試験。python -m pytest tests"""
+import json
+import os
+import tempfile
+from pathlib import Path
+
+os.environ["CLASSROOM_CLI_HOME"] = tempfile.mkdtemp()
+
+from classroom_cli import query, rpc, store, sync  # noqa: E402
+from classroom_cli.courses import _COLLECT_JS, list_courses  # noqa: E402
+
+CID_A, CID_B = "500000000001", "600000000001"
+
+
+def _slug(cid):
+    import base64
+    return base64.b64encode(cid.encode()).decode().rstrip("=")
+
+
+def _stream_item(pid, cid, created, updated, author, text, title=None, nested=False):
+    fields = [None] * 28
+    fields[0] = [pid, [cid]]
+    fields[1] = created
+    fields[2] = updated
+    fields[4] = [author]
+    fields[5] = title
+    fields[27] = ["edu.rt", text, None, None, [None, f"<div><b>{text}</b></div>"]]
+    return [1, [fields]] if nested else [1, None, [fields]]
+
+
+class FakeRpc:
+    """ClassroomRpc の代わり。呼ばれた回数も数える。"""
+    def __init__(self, streams, comments=None, materials=None, users=None):
+        self.streams, self.comments, self.materials = streams, comments or {}, materials or {}
+        self.user_table = users or {}
+        self.calls = {"comments": 0, "materials": 0}
+
+    def stream_page(self, course_id, limit=100, token=None):
+        return self.streams.get(course_id, []), None
+
+    def comments_many(self, keys):
+        self.calls["comments"] += len(keys)
+        return {p: self.comments.get(p, []) for p, _ in keys}
+
+    def materials_many(self, keys):
+        self.calls["materials"] += len(keys)
+        return {p: self.materials.get(p, []) for p, _ in keys}
+
+    def users(self, ids):
+        return {i: self.user_table[i] for i in ids if i in self.user_table}
+
+
+def _ms(days_ago):
+    import time
+    return int((time.time() - days_ago * 86400) * 1000)
+
+
+def test_item_to_post_both_nestings_and_html():
+    a = rpc.item_to_post(_stream_item("1", CID_A, _ms(1), _ms(1), "9", "連絡"), CID_A)
+    b = rpc.item_to_post(_stream_item("2", CID_A, _ms(1), _ms(1), "9", "課題本文", "第3回", nested=True), CID_A)
+    assert a["text"] == "**連絡**" and a["title"] == ""
+    assert b["title"] == "第3回" and b["course_id"] == CID_A
+
+
+def test_slug_roundtrip():
+    assert rpc.course_id_from_slug(_slug(CID_A)) == CID_A
+    assert rpc.slug_from_url(f"https://classroom.google.com/u/0/c/{_slug(CID_A)}/a/x") == _slug(CID_A)
+
+
+def _run_sync(fake, courses, data, full):
+    import classroom_cli.sync as s
+    orig = s.ClassroomRpc, s.list_courses
+    s.ClassroomRpc = lambda page, n: fake
+    s.list_courses = lambda page: courses
+    try:
+        return s._sync(None, data, full)
+    finally:
+        s.ClassroomRpc, s.list_courses = orig
+
+
+def test_sync_full_then_incremental():
+    courses = [{"id": CID_A, "name": "数学Ⅱ", "slug": _slug(CID_A), "url": "u"},
+               {"id": CID_B, "name": "物理基礎", "slug": _slug(CID_B), "url": "u"}]
+    old = _ms(60)
+    fake = FakeRpc(
+        streams={CID_A: [_stream_item("10", CID_A, old, old, "7", "古いお知らせ"),
+                         _stream_item("11", CID_A, _ms(2), _ms(2), "7", "小テストの範囲", "小テスト")],
+                 CID_B: [_stream_item("20", CID_B, _ms(0), _ms(0), "8", "実験プリントを配ります")]},
+        comments={"11": [{"id": "c", "date": "2026-12-01T10:00:00+09:00", "sender": "8", "text": "了解です"}]},
+        materials={"20": [{"kind": "drive", "name": "実験3.pdf", "url": "https://d/x",
+                           "mime": "application/pdf", "file_id": "F1"}]},
+        users={"7": "先生A", "8": "先生B"})
+    data = json.loads(json.dumps(store.EMPTY))
+    r = _run_sync(fake, courses, data, full=True)
+    assert r["posts"] == 3 and r["new"] == 3
+    assert fake.calls == {"comments": 3, "materials": 3}
+    assert data["users"] == {"7": "先生A", "8": "先生B"}
+
+    # 差分: 何も変わっていなければ、最近の投稿のコメントだけ見直し、添付は取り直さない
+    fake.calls = {"comments": 0, "materials": 0}
+    r = _run_sync(fake, courses, data, full=False)
+    assert r["changed"] == 0
+    assert fake.calls == {"comments": 2, "materials": 0}
+    assert data["posts"]["11"]["comments"][0]["text"] == "了解です"
+    assert data["posts"]["20"]["materials"][0]["file_id"] == "F1"
+
+    # 全件取得でクラスが消えていたら、そのクラスの投稿は落とす
+    _run_sync(fake, courses[:1], data, full=True)
+    assert set(data["posts"]) == {"10", "11"}
+    store.save(data)
+
+
+def test_rendering():
+    test_sync_full_then_incremental()
+    data = store.load()
+    news = query.list_posts(data)
+    assert "#11" in news and "[数学Ⅱ]" in news and "先生A" in news and "【小テスト】" in news
+    assert "該当する投稿はありません" in query.list_posts(data, since="2099-01-01")
+    assert "当たるクラスがありません" in query.list_posts(data, course="国語")
+    assert "#11" in query.list_posts(data, course="数学")
+    assert "#11" in query.list_posts(data, course="数学ii")  # 全角Ⅱ・大文字小文字の違いを吸収
+    hit = query.search(data, "了解")
+    assert "コメントが一致（先生B）" in hit
+    full = query.get_post(data, "#11")
+    assert "コメント 1件" in full and "小テストの範囲" in full
+    assert "見つかりません" in query.get_post(data, "999")
+
+
+def test_find_materials_by_post_text():
+    data = json.loads(json.dumps(store.EMPTY))
+    data["courses"] = {CID_B: {"id": CID_B, "name": "物理基礎", "url": "u"}}
+    data["users"] = {"8": "先生B"}
+    data["posts"] = {"20": {"id": "20", "course_id": CID_B, "date": "2026-12-01T09:00:00+09:00",
+                            "updated": "2026-12-01T09:00:00+09:00", "sender": "8", "title": "第3回 実験",
+                            "text": "プリントです", "comments": [],
+                            "materials": [{"kind": "drive", "name": "scan001.pdf", "url": "https://d/x",
+                                           "mime": "application/pdf", "file_id": "F1"}]}}
+    out = query.find_materials(data, "第3回")
+    assert "scan001.pdf" in out and "file_id=F1" in out
+    assert "見つかりませんでした" in query.find_materials(data, "第3回", kind="youtube")
+    assert query.find_material(data, "F1")[1]["name"] == "scan001.pdf"
+
+
+def test_lock_is_exclusive():
+    with store.sync_lock():
+        try:
+            with store.sync_lock(wait_seconds=0):
+                raise AssertionError("二重に取れてしまった")
+        except store.Busy:
+            pass
+    with store.sync_lock():
+        pass
+
+
+def test_course_links_from_html():
+    from playwright.sync_api import sync_playwright
+    a, b = _slug(CID_A), _slug(CID_B)
+    html = f"""<meta charset="utf-8">
+      <nav><a href="/u/0/c/{a}"><span>数学Ⅱ</span></a></nav>
+      <div><a href="/u/0/c/{a}" aria-label="数学Ⅱ"></a>
+           <a href="https://classroom.google.com/u/0/c/{b}"><div>物理基礎</div><div>2年3組</div></a>
+           <a href="/u/0/c/{a}/a/xyz/details">課題</a>
+           <a href="/u/0/h">ホーム</a></div>"""
+    with sync_playwright() as pw:
+        b_ = pw.chromium.launch(channel="chrome", args=["--no-sandbox"])
+        page = b_.new_page()
+        page.route("https://classroom.google.com/**", lambda r: r.fulfill(body=html, content_type="text/html"))
+        page.goto("https://classroom.google.com/u/0/h")
+        got = {c["id"]: c["name"] for c in list_courses(page)}
+        b_.close()
+    assert got == {CID_A: "数学Ⅱ", CID_B: "物理基礎"}
