@@ -5,7 +5,9 @@ from contextlib import contextmanager
 
 from .config import settings
 
-EMPTY = {"courses": {}, "posts": {}, "users": {}, "updated_at": None, "last_full": None}
+EMPTY = {"courses": {}, "posts": {}, "users": {}, "updated_at": None, "last_full": None,
+         # 同期するクラスの ID。None なら全部
+         "selected": None}
 
 
 def load() -> dict:

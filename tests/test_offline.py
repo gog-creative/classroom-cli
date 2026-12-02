@@ -190,3 +190,40 @@ def test_daily_full_skips_old_comments():
         s.ClassroomRpc, s.list_courses = orig
     assert fake.calls == {"comments": 1, "materials": 0}
     assert data["posts"]["30"]["comments"][0]["text"] == "古いコメント"  # 見直さなくても消えない
+
+
+def test_only_selected_courses_are_synced():
+    courses = [{"id": CID_A, "name": "数学Ⅱ", "slug": _slug(CID_A), "url": "u"},
+               {"id": CID_B, "name": "体育", "slug": _slug(CID_B), "url": "u"}]
+    fake = FakeRpc(streams={CID_A: [_stream_item("40", CID_A, _ms(1), _ms(1), "7", "数学の連絡")],
+                            CID_B: [_stream_item("41", CID_B, _ms(1), _ms(1), "7", "体育の連絡")]},
+                   users={"7": "先生A"})
+    asked = []
+    orig = fake.stream_page
+    fake.stream_page = lambda cid, **kw: (asked.append(cid), orig(cid, **kw))[1]
+    data = json.loads(json.dumps(store.EMPTY))
+    _run_sync(fake, courses, data, full=True)
+    assert set(data["posts"]) == {"40", "41"}
+
+    data["selected"] = [CID_A]
+    asked.clear()
+    r = _run_sync(fake, courses, data, full=False)
+    assert asked == [CID_A] and r["courses"] == 1
+    assert set(data["posts"]) == {"40"}            # 外したクラスの投稿は消える
+    assert set(data["courses"]) == {CID_A, CID_B}  # 一覧には残る（選び直せるように）
+    out = query.courses(data)
+    assert "数学Ⅱ" in out and "同期していないクラス 1件: 体育" in out
+
+
+def test_choose_by_number(monkeypatch, capsys):
+    from classroom_cli import cli
+    courses = [{"id": CID_A, "name": "数学Ⅱ"}, {"id": CID_B, "name": "体育"}]
+    answers = iter(["9", "x", "2"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    cli._choose(courses, None)
+    assert store.load()["selected"] == [CID_B]
+    printed = capsys.readouterr().out
+    assert "1〜2 の番号" in printed and "番号で入力" in printed and "同期するクラス: 体育" in printed
+    monkeypatch.setattr("builtins.input", lambda prompt="": "all")
+    cli._choose(courses, [CID_B])
+    assert store.load()["selected"] is None

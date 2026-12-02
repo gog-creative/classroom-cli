@@ -121,15 +121,22 @@ def _line(data: dict, post: dict, now: datetime) -> list[str]:
 
 def courses(data: dict) -> str:
     now = datetime.now(JST)
-    lines = [f"クラス {len(data['courses'])}件", _header(data, now), ""]
+    lines = ["同期しているクラス", _header(data, now), ""]
     counts: dict[str, int] = {}
     latest: dict[str, str] = {}
     for p in data["posts"].values():
         counts[p["course_id"]] = counts.get(p["course_id"], 0) + 1
         latest[p["course_id"]] = max(latest.get(p["course_id"], ""), p["date"])
+    selected = data.get("selected")
+    skipped = []
     for cid, c in sorted(data["courses"].items(), key=lambda kv: latest.get(kv[0], ""), reverse=True):
+        if selected is not None and cid not in selected:
+            skipped.append(c["name"])
+            continue
         last = _when(latest[cid], now) if cid in latest else "投稿なし"
         lines.append(f"- {c['name']}  投稿{counts.get(cid, 0)}件  最新 {last}")
+    if skipped:
+        lines += ["", f"同期していないクラス {len(skipped)}件: " + "、".join(skipped)]
     return "\n".join(lines)
 
 

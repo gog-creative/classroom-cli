@@ -45,13 +45,16 @@ def _sync(page, data: dict, full: bool, deep: bool = None) -> dict:
     courses = list_courses(page)
     if not courses:
         raise RuntimeError("クラスが1つも見つかりませんでした（ホーム画面の形が変わった可能性があります）。")
+    selected = data.get("selected")
+    active = [c for c in courses if selected is None or c["id"] in selected]
     rpc = ClassroomRpc(page, settings.concurrency)
     old_posts: dict = data["posts"]
     posts: dict[str, dict] = {}
     changed: set[str] = set()
 
-    log.info(f"{'全件' if full else '差分'}取得: {len(courses)}クラス")
-    for course in courses:
+    log.info(f"{'全件' if full else '差分'}取得: {len(active)}クラス")
+    # 選んでいないクラスの投稿は、ここで集め直さないので手元から消える
+    for course in active:
         cid = course["id"]
         previous = {pid: p for pid, p in old_posts.items() if p.get("course_id") == cid}
         got = collect_stream(rpc, cid, previous=None if full else previous)
@@ -70,7 +73,7 @@ def _sync(page, data: dict, full: bool, deep: bool = None) -> dict:
 
     # 全件取得で Classroom から消えていたクラスの投稿は、そのクラスごと落とす
     if full:
-        alive = {c["id"] for c in courses}
+        alive = {c["id"] for c in active}
         posts = {pid: p for pid, p in posts.items() if p["course_id"] in alive}
 
     # 毎日の全件取得の目的は消えた投稿の確認（一覧を読むだけで済む）。コメントは差分と同じ範囲しか見ない
@@ -99,8 +102,19 @@ def _sync(page, data: dict, full: bool, deep: bool = None) -> dict:
     data["updated_at"] = now.isoformat()
     if full:
         data["last_full"] = now.isoformat()
-    return {"full": full, "courses": len(courses), "posts": len(posts),
+    return {"full": full, "courses": len(active), "posts": len(posts),
             "new": added, "changed": len(changed)}
+
+
+def fetch_courses() -> list[dict]:
+    """クラスの一覧だけを取り直す（選ぶ画面のため。投稿は取らない）。"""
+    with store.sync_lock(wait_seconds=30):
+        with browser.logged_in_page() as page:
+            courses = list_courses(page)
+        data = store.load()
+        data["courses"] = {c["id"]: c for c in courses}
+        store.save(data)
+    return courses
 
 
 def _batched(label: str, fetch, posts: dict, targets: list):

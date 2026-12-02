@@ -31,8 +31,9 @@
    classroom login
    ```
 
-   ブラウザが開くので、学校の Google アカウントで Classroom にログインする。ホーム画面が出たら勝手に閉じて、
-   最初の取り込みが始まる（クラスが多いと数分かかる）。
+   ブラウザが開くので、学校の Google アカウントで Classroom にログインする。ホーム画面が出たら勝手に閉じる
+   （閉じなければ PowerShell で Enter）。続けてクラスの一覧が番号つきで出るので、同期するクラスの番号を
+   打つ（全部なら `all`）。選んだクラスだけ最初の取り込みが始まる（多いと数分かかる）。
 
 ## 使い方（コマンド）
 
@@ -44,7 +45,9 @@ classroom show 812345678901       # 投稿1件の全文・添付・コメント
 classroom search 小テスト 範囲     # 検索（空白区切りは AND）
 classroom files 第3回 -c 物理      # 資料を探す（ファイル名と投稿の文の両方で当てる）
 classroom download 1AbCdEf...     # 資料をダウンロード（file_id は files / show に出る）
-classroom courses                 # クラスの一覧
+classroom courses                 # 同期しているクラスの一覧
+classroom use                     # 同期するクラスを選び直す（番号で選ぶ）
+classroom use 数学 物理            # クラス名の一部で選ぶ（--all で全部に戻す）
 classroom sync                    # 今すぐ取り直す（--full で全部）
 classroom where                   # データの置き場所
 ```

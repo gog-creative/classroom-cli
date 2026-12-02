@@ -16,8 +16,69 @@ def _data(args) -> dict:
 
 def cmd_login(args):
     browser.login()
-    log.info("続けて最初の取得をします（クラスが多いと数分かかります）。")
+    log.info("クラスの一覧を読んでいます…")
+    courses = syncer.fetch_courses()
+    _choose(courses, store.load().get("selected"))
+    log.info("続けて最初の取得をします（選んだクラスが多いと数分かかります）。")
     cmd_sync(argparse.Namespace(full=True))
+
+
+def _save_selected(selected):
+    with store.sync_lock(wait_seconds=30):
+        data = store.load()
+        data["selected"] = selected
+        store.save(data)
+
+
+def _choose(courses: list[dict], current) -> None:
+    print("同期するクラスを選んでください（今の設定に ✓）:")
+    for i, c in enumerate(courses, 1):
+        mark = "✓" if current is None or c["id"] in current else " "
+        print(f"  [{mark}] {i:2d}. {c['name']}")
+    while True:
+        answer = input("番号をスペース区切りで（例: 1 3 5）。全部なら all、今のままなら Enter: ").strip()
+        if not answer:
+            return
+        if answer.lower() == "all":
+            _save_selected(None)
+            print("全部のクラスを同期します。")
+            return
+        try:
+            nums = [int(x) for x in answer.replace(",", " ").replace("、", " ").split()]
+        except ValueError:
+            print("番号で入力してください。")
+            continue
+        if not nums or any(n < 1 or n > len(courses) for n in nums):
+            print(f"1〜{len(courses)} の番号で入力してください。")
+            continue
+        chosen = [courses[n - 1] for n in dict.fromkeys(nums)]
+        _save_selected([c["id"] for c in chosen])
+        print("同期するクラス: " + "、".join(c["name"] for c in chosen))
+        return
+
+
+def cmd_use(args):
+    if args.all:
+        _save_selected(None)
+        print("全部のクラスを同期します。次の取得から反映されます。")
+        return
+    data = store.load()
+    if args.names:
+        ids = set()
+        for name in args.names:
+            hit = query.match_courses(data, name) or set()
+            if not hit:
+                log.info(query._no_course(data, name))
+                sys.exit(1)
+            ids |= hit
+        _save_selected(sorted(ids))
+        print("同期するクラス: " + "、".join(data["courses"][i]["name"] for i in sorted(ids)))
+        print("次の取得から反映されます。外したクラスの投稿は手元から消えます。")
+        return
+    log.info("クラスの一覧を読んでいます…")
+    courses = syncer.fetch_courses()
+    _choose(courses, data.get("selected"))
+    print("次の取得から反映されます。外したクラスの投稿は手元から消えます。")
 
 
 def cmd_sync(args):
@@ -80,7 +141,12 @@ def main(argv=None):
     s.add_argument("--full", action="store_true", help="差分ではなく全部取り直す")
     s.set_defaults(func=cmd_sync)
 
-    sub.add_parser("courses", help="クラスの一覧").set_defaults(func=cmd_courses)
+    sub.add_parser("courses", help="同期しているクラスの一覧").set_defaults(func=cmd_courses)
+
+    s = sub.add_parser("use", help="同期するクラスを選ぶ（引数なしなら一覧から番号で）")
+    s.add_argument("names", nargs="*", help="クラス名の一部（例: 数学 物理）")
+    s.add_argument("--all", action="store_true", help="全部のクラスを同期する")
+    s.set_defaults(func=cmd_use)
 
     s = sub.add_parser("news", help="お知らせ・投稿を新しい順に")
     s.add_argument("-c", "--course", help="クラス名の一部")
