@@ -174,7 +174,7 @@ def test_course_links_from_html():
 def test_daily_full_skips_old_comments():
     import classroom_cli.sync as s
     courses = [{"id": CID_A, "name": "数学Ⅱ", "slug": _slug(CID_A), "url": "u"}]
-    fake = FakeRpc(streams={CID_A: [_stream_item("30", CID_A, _ms(100), _ms(100), "7", "昔の連絡"),
+    fake = FakeRpc(streams={CID_A: [_stream_item("30", CID_A, _ms(30), _ms(30), "7", "昔の連絡"),
                                     _stream_item("31", CID_A, _ms(3), _ms(3), "7", "最近の連絡")]},
                    comments={"30": [{"id": "c", "date": "2026-01-01T00:00:00+09:00", "sender": "7", "text": "古いコメント"}]},
                    users={"7": "先生A"})

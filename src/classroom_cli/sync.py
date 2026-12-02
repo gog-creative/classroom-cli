@@ -6,8 +6,6 @@ from .courses import list_courses
 from .rpc import JST, ClassroomRpc, collect_stream
 
 FULL_EVERY = timedelta(days=1)
-# 毎日の自動の全件取得でコメントを見直す期間。全部の投稿を見直すと初回と同じだけかかるので絞る
-DAILY_COMMENT_DAYS = 60
 BATCH = 60
 
 
@@ -75,8 +73,8 @@ def _sync(page, data: dict, full: bool, deep: bool = None) -> dict:
         alive = {c["id"] for c in courses}
         posts = {pid: p for pid, p in posts.items() if p["course_id"] in alive}
 
-    days = DAILY_COMMENT_DAYS if full else settings.comment_days
-    recent = (now - timedelta(days=days)).isoformat()
+    # 毎日の全件取得の目的は消えた投稿の確認（一覧を読むだけで済む）。コメントは差分と同じ範囲しか見ない
+    recent = (now - timedelta(days=settings.comment_days)).isoformat()
     comment_targets = [pid for pid, p in posts.items()
                        if deep or pid in changed or p["date"] >= recent]
     for pid, comments in _batched("コメント", rpc.comments_many, posts, comment_targets):
