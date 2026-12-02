@@ -6,6 +6,7 @@
 import unicodedata
 from datetime import datetime
 from typing import Optional
+from urllib.parse import urlparse
 
 from .rpc import JST
 
@@ -122,7 +123,33 @@ def _line(data: dict, post: dict, now: datetime) -> list[str]:
     head = (f"#{post['id']}  {_when(post['date'], now)}  [{_course_name(data, post['course_id'])}]  "
             f"{_sender(data, post['sender'])}  {_counts(post)}")
     title = f"【{post['title']}】" if post.get("title") else ""
-    return [head, f"  {title}{_preview(post.get('text')) or '（本文なし）'}"]
+    lines = [head, f"  {title}{_preview(post.get('text')) or '（本文なし）'}"]
+    names = _material_names(post.get("materials") or [])
+    if names:
+        lines.append(f"  添付: {names}")
+    return lines
+
+
+_KIND_LABEL = {"youtube": "動画", "form": "フォーム", "link": "リンク"}
+LIST_MATERIALS = 3
+NAME_CHARS = 30
+
+
+def _material_names(materials: list[dict]) -> str:
+    parts = []
+    for m in materials[:LIST_MATERIALS]:
+        name = m.get("name") or ""
+        if name == m.get("url") or not name:
+            # 名前の無いリンクは URL そのものが入っている。長いのでサイト名だけにする
+            name = urlparse(m.get("url") or "").hostname or "（名前なし）"
+        if len(name) > NAME_CHARS:
+            name = name[:NAME_CHARS] + "…"
+        label = _KIND_LABEL.get(m.get("kind"))
+        parts.append(f"{name}（{label}）" if label else name)
+    rest = len(materials) - LIST_MATERIALS
+    if rest > 0:
+        parts.append(f"ほか{rest}件")
+    return " / ".join(parts)
 
 
 def courses(data: dict) -> str:

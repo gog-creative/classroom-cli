@@ -278,3 +278,22 @@ def test_ensure_fresh_picks_course(monkeypatch):
     s.ensure_fresh()                    # 全体も新しい
     s.ensure_fresh(course="美術")       # 知らないクラスは一覧ごと（全体が新しければ何もしない）
     assert calls == [{"wait_seconds": 120, "only": {CID_B}}]
+
+
+
+def test_list_shows_material_names():
+    data = json.loads(json.dumps(store.EMPTY))
+    data["courses"] = {CID_B: {"id": CID_B, "name": "音楽", "url": "u"}}
+    mats = [{"kind": "drive", "name": "リコーダー運指表.pdf", "url": "https://d/1", "mime": "", "file_id": "A"},
+            {"kind": "youtube", "name": "アルトリコーダー 模範演奏 第3楽章までの通し練習用（ゆっくり）", "url": "https://y", "mime": "", "file_id": ""},
+            {"kind": "link", "name": "https://www.example.com/very/long/path?q=1", "url": "https://www.example.com/very/long/path?q=1", "mime": "", "file_id": ""},
+            {"kind": "form", "name": "提出フォーム", "url": "https://f", "mime": "", "file_id": ""}]
+    data["posts"] = {"70": {"id": "70", "course_id": CID_B, "date": "2026-12-01T09:00:00+09:00",
+                            "updated": "2026-12-01T09:00:00+09:00", "sender": "8", "title": "",
+                            "text": "テストです", "comments": [], "materials": mats},
+                     "71": {"id": "71", "course_id": CID_B, "date": "2026-11-30T09:00:00+09:00",
+                            "updated": "2026-11-30T09:00:00+09:00", "sender": "8", "title": "",
+                            "text": "添付なし", "comments": [], "materials": []}}
+    out = query.list_posts(data)
+    line = [l for l in out.splitlines() if l.startswith("  添付:")]
+    assert line == ["  添付: リコーダー運指表.pdf / アルトリコーダー 模範演奏 第3楽章までの通し練習用（ゆっく…（動画） / www.example.com（リンク） / ほか1件"]
