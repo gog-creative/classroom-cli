@@ -156,7 +156,8 @@ def test_course_links_from_html():
     from playwright.sync_api import sync_playwright
     a, b = _slug(CID_A), _slug(CID_B)
     html = f"""<meta charset="utf-8">
-      <nav><a href="/u/0/c/{a}"><span>数学Ⅱ</span></a></nav>
+      <nav><a href="/u/0/c/{a}"><div>数</div><div>数学Ⅱ</div><div>2年3組</div></a>
+           <a href="/u/0/c/{b}"><div>物</div></a></nav>
       <div><a href="/u/0/c/{a}" aria-label="数学Ⅱ"></a>
            <a href="https://classroom.google.com/u/0/c/{b}"><div>物理基礎</div><div>2年3組</div></a>
            <a href="/u/0/c/{a}/a/xyz/details">課題</a>

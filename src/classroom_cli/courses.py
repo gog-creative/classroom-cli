@@ -22,8 +22,12 @@ _COLLECT_JS = r"""
 
 
 def _clean(text: str) -> str:
-    first = text.splitlines()[0] if text else ""
-    return re.sub(r"\s+", " ", first).strip()
+    lines = [re.sub(r"\s+", " ", ln).strip() for ln in (text or "").splitlines()]
+    lines = [ln for ln in lines if ln]
+    # メニューのリンクは頭文字アイコン（「数」）が先頭に来る: 「数\n数学Ⅱ\n2年3組」
+    if len(lines) >= 2 and len(lines[0]) == 1 and lines[1].startswith(lines[0]):
+        lines = lines[1:]
+    return lines[0] if lines else ""
 
 
 def list_courses(page) -> list[dict]:
@@ -42,7 +46,8 @@ def list_courses(page) -> list[dict]:
         name = _clean(text)
         entry = seen.setdefault(cid, {"id": cid, "slug": slug, "name": "",
                                       "url": f"https://classroom.google.com/c/{slug}"})
-        if name and not entry["name"]:
+        old = entry["name"]
+        if name and (not old or (len(name) > len(old) and name.startswith(old))):
             entry["name"] = name
     for entry in seen.values():
         entry["name"] = entry["name"] or f"クラス {entry['id']}"
