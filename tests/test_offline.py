@@ -487,3 +487,108 @@ def test_classi_fills_gap_before_stopping():
     fake.pages = []
     r = classi._sync(fake, data, now)
     assert fake.pages == [(1, 1), (1, 2)] and r["new"] == len(missing) and len(data["posts"]) == 95
+
+
+# ── 添付の中身の検索 ──────────────────────────────────────────
+def _pdf(text: str) -> bytes:
+    """文字を1行だけ持つ PDF（Helvetica なので ASCII のみ）。"""
+    import io
+    stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode()
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>",
+               b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+               b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R"
+               b" /Resources << /Font << /F1 5 0 R >> >> >>",
+               b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
+               b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out, offsets = io.BytesIO(), []
+    out.write(b"%PDF-1.4\n")
+    for i, body in enumerate(objects, 1):
+        offsets.append(out.tell())
+        out.write(b"%d 0 obj\n" % i + body + b"\nendobj\n")
+    xref = out.tell()
+    out.write(b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1))
+    out.write(b"".join(b"%010d 00000 n \n" % o for o in offsets))
+    out.write(b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref))
+    return out.getvalue()
+
+
+class _FakeResponse:
+    def __init__(self, url, body, status=200, ctype="application/pdf"):
+        self.url, self._body, self.status = url, body, status
+        self.ok = status < 400
+        self.headers = {"content-type": ctype}
+
+    def body(self):
+        return self._body
+
+
+class _FakePage:
+    """Drive と Classi の取得先を偽物にする。取りに来た URL を記録する。"""
+    def __init__(self, files):
+        self.files, self.asked = files, []
+        self.context = self
+        self.request = self
+
+    def get(self, url, **kwargs):
+        self.asked.append(url)
+        for key, body in self.files.items():
+            if key in url:
+                return _FakeResponse(url, body)
+        return _FakeResponse(url, b"", status=403)
+
+
+def test_filetext_formats():
+    import io
+    import zipfile
+    from classroom_cli import filetext
+    assert "Exam range" in filetext.extract(_pdf("Exam range"), "a.pdf")
+    buf = io.BytesIO()
+    ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("word/document.xml", f'<w:document xmlns:w="{ns}"><w:body><w:p><w:r><w:t>期末考査</w:t>'
+                                        f'</w:r></w:p><w:p><w:r><w:t>範囲</w:t></w:r></w:p></w:body></w:document>')
+    assert filetext.extract(buf.getvalue(), "a.docx") == "期末考査\n範囲"
+    assert filetext.extract(b"\xff\xd8\xff", "a.jpg") is None
+    assert filetext.extract(b"broken", "a.pdf") == ""
+
+
+def test_classroom_material_texts_are_read_and_searched():
+    from classroom_cli import texts
+    data = json.loads(json.dumps(store.EMPTY))
+    data["courses"] = {CID_A: {"id": CID_A, "name": "物理"}}
+    data["posts"] = {"1": {"id": "1", "course_id": CID_A, "date": "2026-12-01T00:00:00+09:00", "sender": "",
+                           "text": "資料です", "comments": [], "materials": [
+                               {"kind": "drive", "file_id": "PDF1", "name": "範囲.pdf", "mime": "application/pdf"},
+                               {"kind": "drive", "file_id": "IMG1", "name": "写真.jpg", "mime": "image/jpeg"},
+                               {"kind": "drive", "file_id": "GONE", "name": "消えた.pdf", "mime": "application/pdf"},
+                               {"kind": "link", "url": "https://example.com", "name": "リンク"}]},
+                     "2": {"id": "2", "course_id": CID_A, "date": "2026-11-01T00:00:00+09:00", "sender": "",
+                           "text": "１年生の皆さんへ", "comments": [], "materials": []}}
+    assert "中身をまだ読んでいない資料が4件" in query.search(data, "1年")
+    assert "検索結果 1件" in query.search(data, "1年")
+
+    page = _FakePage({"PDF1": _pdf("Unit 3 vector")})
+    assert texts.fill_classroom(page, data) == 4
+    assert len(page.asked) == 2  # 画像とリンクは取りに行かない
+    m = data["posts"]["1"]["materials"]
+    assert ("Unit 3 vector" in m[0]["text"], m[1]["text"], m[2]["text"], m[3]["text"]) == (True, None, None, None)
+    out = query.search(data, "VECTOR unit")
+    assert "検索結果 1件" in out and "添付「範囲.pdf」の中身が一致" in out and "まだ読んでいない" not in out
+    assert texts.classroom_pending(data) == []
+
+
+def test_classi_attachment_texts_survive_resync_and_are_searched():
+    from datetime import datetime
+    from classroom_cli import classi, classi_query, texts
+    attach = [{"entry_cd": "E1", "file_name": "１２月行事.pdf", "download_url": "/api/cbank/E1/download"}]
+    fake = FakeClassi({1: ("2026年度 高校全員", [_classi_item(5, "2026-12-01 10:00:00", attach=attach)])})
+    data = json.loads(json.dumps(classi.EMPTY))
+    now = datetime(2026, 12, 2, 12, 0, tzinfo=rpc.JST)
+    classi._sync(fake, data, now)
+    page = _FakePage({"/api/cbank/E1/": _pdf("Closing ceremony 12/20")})
+    assert texts.fill_classi(page, data) == 1
+    classi._sync(fake, data, now)  # 読み直しても、取り出した文字は消えない
+    assert texts.classi_pending(data) == []
+    out = classi_query.search(data, "closing")
+    assert "検索結果 1件" in out and "添付「１２月行事.pdf」の中身: " in out
+    assert "検索結果 1件" in classi_query.search(data, "12月")

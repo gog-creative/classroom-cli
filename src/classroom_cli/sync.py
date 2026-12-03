@@ -20,8 +20,10 @@ def _parse(value):
         return None
 
 
-def sync(full: bool = False, wait_seconds: float = 0, only: set | None = None) -> dict:
-    """only にクラス ID を渡すと、そのクラスだけ差分で取り直す（選んでいないクラスでもよい）。"""
+def sync(full: bool = False, wait_seconds: float = 0, only: set | None = None, texts: int | None = 0) -> dict:
+    """only にクラス ID を渡すと、そのクラスだけ差分で取り直す（選んでいないクラスでもよい）。
+    texts: 取得のあとで、資料の中身を何件まで読むか（0 は読まない、None は全部）。"""
+    from . import texts as filetexts
     with store.sync_lock(wait_seconds=wait_seconds):
         data = store.load()
         if only:
@@ -34,7 +36,13 @@ def sync(full: bool = False, wait_seconds: float = 0, only: set | None = None) -
             full = deep or _now() - last_full > FULL_EVERY
         with browser.logged_in_page() as page:
             result = _sync(page, data, full, deep, only)
-        store.save(data)
+            store.save(data)
+            try:
+                result["texts"] = (filetexts.fill_classroom(page, data, texts, save=lambda: store.save(data))
+                                   if texts != 0 else 0)
+            finally:
+                store.save(data)
+        result["texts_pending"] = len(filetexts.classroom_pending(data))
         return result
 
 

@@ -1,7 +1,7 @@
 import argparse
 import sys
 
-from . import __version__, browser, classi, log
+from . import __version__, browser, classi, log, texts
 from . import classi_query as q
 from .store import Busy
 
@@ -20,8 +20,19 @@ def cmd_login(args):
 
 
 def cmd_sync(args):
-    r = classi.sync(wait_seconds=30)
+    r = classi.sync(wait_seconds=30, texts=texts.PER_SYNC)
     print(f"取得しました: {r['groups']}グループ / 新しい連絡{r['new']}件 / 保存{r['posts']}件")
+    note = f"添付の中身を{r['texts']}件読みました" if r["texts"] else ""
+    if r["texts_pending"]:
+        note += ("。" if note else "") + f"まだ読んでいない添付が{r['texts_pending']}件あります（classi texts で全部読めます）"
+    if note:
+        print(note)
+
+
+def cmd_texts(args):
+    log.info("添付の中身を読んでいます（ファイルは保存せず、検索用の文字だけ残します）…")
+    r = classi.sync(wait_seconds=30, texts=None)
+    print(f"添付の中身を{r['texts']}件読みました。")
 
 
 def cmd_news(args):
@@ -61,6 +72,9 @@ def main(argv=None):
     sub.add_parser("login", help="自動で入れないときに、ブラウザを開いて Classi に入る").set_defaults(func=cmd_login)
     sub.add_parser("sync", help="Classi から今すぐ取り直す").set_defaults(func=cmd_sync)
 
+    sub.add_parser("texts", help="まだ読んでいない添付の中身を全部読み、検索できるようにする"
+                   ).set_defaults(func=cmd_texts)
+
     s = sub.add_parser("news", help="連絡を新しい順に")
     s.add_argument("-g", "--group", help="グループ名の一部")
     s.add_argument("--since", help="この日以降（例 2026-12-01）")
@@ -72,7 +86,7 @@ def main(argv=None):
     s.add_argument("post_id")
     s.set_defaults(func=cmd_show)
 
-    s = sub.add_parser("search", help="本文・題名・添付名を検索（空白区切りは AND）")
+    s = sub.add_parser("search", help="題名・本文・添付の名前と中身を検索（空白区切りは AND）")
     s.add_argument("words", nargs="+")
     s.add_argument("-g", "--group")
     s.add_argument("-n", "--limit", type=int, default=20)

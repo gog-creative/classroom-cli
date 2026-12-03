@@ -266,6 +266,12 @@ def sync_group(fetch, data: dict, group: dict, now: datetime) -> int:
         # 読み直す期間より前の連絡が、もう手元にあったら、その先も手元にある
         reached = any(p["id"] in posts and (p["created_at"] or "") < recheck_from for p in got)
         new += sum(1 for p in got if p["id"] not in posts)
+        for p in got:
+            # 読み直した連絡でも、添付から取り出した文字は引き継ぐ（読み直すと添付を落とし直すことになる）
+            old = {a["entry_cd"]: a for a in (posts.get(p["id"]) or {}).get("attachments", [])}
+            for a in p["attachments"]:
+                if "text" in old.get(a["entry_cd"], {}):
+                    a["text"] = old[a["entry_cd"]]["text"]
         posts.update((p["id"], p) for p in got)
         oldest = min(p["created_at"] or "" for p in got)
         if state["complete"] and reached:
@@ -290,7 +296,9 @@ def _sync(fetch, data: dict, now: datetime) -> dict:
     return {"groups": len(groups), "new": new, "posts": len(data["posts"])}
 
 
-def sync(wait_seconds: float = 0) -> dict:
+def sync(wait_seconds: float = 0, texts: Optional[int] = 0) -> dict:
+    """texts: 取得のあとで、添付の中身を何件まで読むか（0 は読まない、None は全部）。"""
+    from . import texts as filetexts
     with sync_lock(wait_seconds=wait_seconds):
         data = load()
         with browser.open_context() as context:
@@ -298,9 +306,13 @@ def sync(wait_seconds: float = 0) -> dict:
                 page = ensure_page(context)
                 result = _sync(lambda path: get_json(page, path), data,
                                datetime.now(JST).replace(microsecond=0))
+                save(data)
+                result["texts"] = (filetexts.fill_classi(page, data, texts, save=lambda: save(data))
+                                   if texts != 0 else 0)
             finally:
                 _save_cookies(context)
                 save(data)
+        result["texts_pending"] = len(filetexts.classi_pending(data))
         return result
 
 
@@ -329,31 +341,36 @@ def find_attachment(data: dict, entry_cd: str) -> Optional[tuple[dict, dict]]:
     return None
 
 
+def fetch_attachment(page, att: dict) -> bytes:
+    from .download import DownloadError, MAX_BYTES
+    url = att.get("download_url")
+    if not url:
+        raise DownloadError("この添付にはダウンロードの URL がありません。")
+    full = url if url.startswith("http") else "https://platform.classi.jp" + url
+    if not (urlparse(full).hostname or "").endswith("classi.jp"):
+        raise DownloadError(f"Classi の外の URL です: {full}")
+    resp = page.request.get(full, timeout=300_000)
+    if not resp.ok:
+        raise DownloadError(f"Classi が HTTP {resp.status} を返しました。")
+    body = resp.body()
+    if len(body) > MAX_BYTES:
+        raise DownloadError("大きすぎます。Classi の画面から開いてください。")
+    return body
+
+
 def download(entry_cd: str):
     """添付を利用者のダウンロードフォルダに保存し、そのパスを返す。"""
-    from .download import DownloadError, MAX_BYTES, _safe, _unique
+    from .download import DownloadError, _safe, _unique
     found = find_attachment(load(), entry_cd)
     if not found:
         raise DownloadError(f"添付 {entry_cd} が見つかりません。classi show で投稿の添付を確かめてください。")
     _, att = found
-    url = att["download_url"]
-    if not url:
-        raise DownloadError("この添付にはダウンロードの URL がありません。")
     with sync_lock(wait_seconds=120):
         with browser.open_context() as context:
             try:
-                page = ensure_page(context)
-                full = url if url.startswith("http") else "https://platform.classi.jp" + url
-                if not (urlparse(full).hostname or "").endswith("classi.jp"):
-                    raise DownloadError(f"Classi の外の URL です: {full}")
-                resp = page.request.get(full, timeout=300_000)
-                if not resp.ok:
-                    raise DownloadError(f"Classi が HTTP {resp.status} を返しました。")
-                body = resp.body()
+                body = fetch_attachment(ensure_page(context), att)
             finally:
                 _save_cookies(context)
-    if len(body) > MAX_BYTES:
-        raise DownloadError("大きすぎます。Classi の画面から開いてください。")
     out_dir = settings.downloads / "classi"
     out_dir.mkdir(parents=True, exist_ok=True)
     path = _unique(out_dir / _safe(att["name"]))

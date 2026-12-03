@@ -43,13 +43,14 @@ classroom news                    # 全クラスの投稿を新しい順に
 classroom news -c 数学            # クラス名の一部で絞る
 classroom news --since 2026-12-01 # この日以降
 classroom show 812345678901       # 投稿1件の全文・添付・コメント
-classroom search 小テスト 範囲     # 検索（空白区切りは AND）
+classroom search 小テスト 範囲     # 検索（本文・コメント・資料の名前と中身。空白区切りは AND）
 classroom files 第3回 -c 物理      # 資料を探す（ファイル名と投稿の文の両方で当てる）
 classroom download 1AbCdEf...     # 資料をダウンロード（file_id は files / show に出る）
 classroom courses                 # 同期しているクラスの一覧
 classroom use                     # 同期するクラスを選び直す（番号で選ぶ）
 classroom use 数学 物理            # クラス名の一部で選ぶ（--all で全部に戻す）
-classroom sync                    # 今すぐ取り直す（--full で全部）
+classroom sync                    # 今すぐ取り直す（--full で全部）。資料の中身も20件まで読む
+classroom texts                   # まだ読んでいない資料の中身を全部読む（最初に1回）
 classroom where                   # データの置き場所
 ```
 
@@ -57,6 +58,11 @@ classroom where                   # データの置き場所
 調べたとき）は、そのクラスだけを取り直す**ので速い。指定しないときは `classroom use` で選んだクラス全部を見る。
 選んでいないクラスも、指定して聞けば取りに行く。取り直したくないときは `classroom --offline news`。
 ダウンロードしたファイルは `ダウンロード\classroom` に入る。Google ドキュメント・スライドは PDF になる。
+
+**検索**は全角と半角、大文字と小文字を区別しない（「1年」で「１年」も当たる）。資料の中身（PDF・Word・
+PowerPoint・Excel、Google ドキュメント類の文字）も探す。中身は `classroom sync` のたびに20件ずつ読むほか、
+`classroom texts` で一度に全部読める。ファイルそのものは残さず、取り出した文字だけを手元に置く。
+画像と、写真を撮っただけの PDF（スキャン）は文字を持たないので、中身では当たらない。
 
 ## Classi の校内グループの連絡
 
@@ -67,9 +73,10 @@ Classi には学校の Google アカウントで入るので、`classroom login`
 classi news                       # 校内グループの連絡を新しい順に
 classi news -g 2年                 # グループ名の一部で絞る
 classi show 1234567               # 連絡1件の全文と添付
-classi search 時間割 変更           # 検索（本文・題名・添付のファイル名）
+classi search 時間割 変更           # 検索（題名・本文・添付の名前と中身）
 classi download 2a5b...           # 添付をダウンロード（entry_cd は show に出る）
-classi sync                       # 今すぐ取り直す
+classi sync                       # 今すぐ取り直す。添付の中身も20件まで読む
+classi texts                      # まだ読んでいない添付の中身を全部読む（最初に1回）
 classi login                      # 自動で入れないときだけ。開いたブラウザで自分で入る
 ```
 

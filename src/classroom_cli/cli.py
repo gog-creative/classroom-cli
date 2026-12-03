@@ -1,7 +1,7 @@
 import argparse
 import sys
 
-from . import __version__, browser, log, query, store
+from . import __version__, browser, log, query, store, texts
 from . import sync as syncer
 from .config import settings
 
@@ -81,10 +81,25 @@ def cmd_use(args):
     print("次の取得から反映されます。外したクラスは、そのクラスについて聞いたときだけ取りに行きます。")
 
 
+def _texts_note(r: dict) -> str:
+    note = f"資料の中身を{r['texts']}件読みました" if r["texts"] else ""
+    if r["texts_pending"]:
+        note += ("。" if note else "") + f"まだ読んでいない資料が{r['texts_pending']}件あります（classroom texts で全部読めます）"
+    return note
+
+
 def cmd_sync(args):
-    r = syncer.sync(full=args.full)
+    r = syncer.sync(full=args.full, texts=texts.PER_SYNC)
     kind = "全件" if r["full"] else "差分"
     print(f"{kind}取得しました: {r['courses']}クラス / 投稿{r['posts']}件（新しい投稿{r['new']}件）")
+    if _texts_note(r):
+        print(_texts_note(r))
+
+
+def cmd_texts(args):
+    log.info("資料の中身を読んでいます（ファイルは保存せず、検索用の文字だけ残します）…")
+    r = syncer.sync(texts=None, wait_seconds=30)
+    print(f"資料の中身を{r['texts']}件読みました。")
 
 
 def cmd_courses(args):
@@ -143,6 +158,9 @@ def main(argv=None):
     s.add_argument("--full", action="store_true", help="差分ではなく全部取り直す")
     s.set_defaults(func=cmd_sync)
 
+    sub.add_parser("texts", help="まだ読んでいない資料の中身を全部読み、検索できるようにする"
+                   ).set_defaults(func=cmd_texts)
+
     sub.add_parser("courses", help="同期しているクラスの一覧").set_defaults(func=cmd_courses)
 
     s = sub.add_parser("use", help="同期するクラスを選ぶ（引数なしなら一覧から番号で）")
@@ -161,7 +179,7 @@ def main(argv=None):
     s.add_argument("post_id")
     s.set_defaults(func=cmd_show)
 
-    s = sub.add_parser("search", help="本文・コメント・添付名を検索（空白区切りは AND）")
+    s = sub.add_parser("search", help="本文・コメント・資料の名前と中身を検索（空白区切りは AND）")
     s.add_argument("words", nargs="+")
     s.add_argument("-c", "--course")
     s.add_argument("-n", "--limit", type=int, default=20)

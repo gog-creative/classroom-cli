@@ -12,6 +12,8 @@ dependencies = [
     "playwright>=1.45",
     "beautifulsoup4",
     "lxml",
+    # 添付の PDF から検索用の文字を取り出す
+    "pypdf>=4",
     # 2.0.0 で mcp.server.fastmcp が無くなった
     "mcp>=1.2,<2",
 ]

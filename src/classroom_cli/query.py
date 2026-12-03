@@ -208,7 +208,7 @@ def _snippet(text: str, terms: list[str]) -> Optional[str]:
 
 
 def search(data: dict, query: str, course: Optional[str] = None, limit: int = 20) -> str:
-    """空白区切りは AND。本文・タイトル・コメント・添付のファイル名を見る。"""
+    """空白区切りは AND。本文・タイトル・コメント・資料の名前と中身を見る。全角半角・大文字小文字はそろえる。"""
     now = datetime.now(JST)
     if course and not match_courses(data, course):
         return _no_course(data, course)
@@ -217,8 +217,9 @@ def search(data: dict, query: str, course: Optional[str] = None, limit: int = 20
     for p in _filtered(data, course, None):
         comments = p.get("comments") or []
         names = [m["name"] for m in p.get("materials") or []]
+        contents = [m.get("text") or "" for m in p.get("materials") or []]
         haystack = _norm(" ".join([p.get("title", ""), p.get("text", "")]
-                                  + [c["text"] for c in comments] + names))
+                                  + [c["text"] for c in comments] + names + contents))
         if all(t in haystack for t in terms):
             hits.append(p)
     lines = [f"「{query}」の検索結果 {len(hits)}件（新しい順）", _header(data, now, match_courses(data, course)), ""]
@@ -236,12 +237,19 @@ def search(data: dict, query: str, course: Optional[str] = None, limit: int = 20
             else:
                 for m in p.get("materials") or []:
                     if any(t in _norm(m["name"]) for t in terms):
-                        lines.append(f"  添付が一致: {m['name']}")
+                        lines.append(f"  添付の名前が一致: {m['name']}")
+                        break
+                    snip = _snippet(m.get("text") or "", terms)
+                    if snip:
+                        lines.append(f"  添付「{m['name']}」の中身が一致: 「{snip}」")
                         break
         elif not any(t in _norm(_preview(body)) for t in terms):
             lines.append(f"  本文の続きが一致: 「{_snippet(body, terms)}」")
     if len(hits) > limit:
         lines += ["", f"ほか {len(hits) - limit}件"]
+    unread = sum(1 for p in data["posts"].values() for m in p.get("materials") or [] if "text" not in m)
+    if unread:
+        lines += ["", f"（中身をまだ読んでいない資料が{unread}件あり、その中身は探せていません。classroom texts で読めます）"]
     return "\n".join(lines)
 
 

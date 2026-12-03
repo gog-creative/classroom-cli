@@ -72,19 +72,27 @@ def list_posts(data: dict, group: Optional[str] = None, since: Optional[str] = N
 
 
 def search(data: dict, query: str, group: Optional[str] = None, limit: int = 20) -> str:
-    """本文・題名・添付のファイル名の部分一致（空白区切りは AND）。"""
+    """題名・本文・添付の名前と中身の部分一致（空白区切りは AND、全角半角・大文字小文字はそろえる）。"""
     now = _now()
     terms = [_norm(w) for w in (query or "").split() if w]
     hits = []
     for p in _filtered(data, group, None):
-        hay = "\n".join([p.get("title") or "", p.get("text") or ""] + [a["name"] for a in p.get("attachments", [])])
-        if terms and all(t in _norm(hay) for t in terms):
-            hits.append((p, _snippet(hay, terms)))
-    lines = [_header(data, now), f"「{query}」の検索結果 {len(hits)}件（本文・題名・添付のファイル名）"]
+        fields = [("", p.get("title") or ""), ("", p.get("text") or "")]
+        for a in p.get("attachments", []):
+            fields.append(("添付の名前: ", a["name"]))
+            if a.get("text"):
+                fields.append((f"添付「{a['name']}」の中身: ", a["text"]))
+        if terms and all(t in _norm("\n".join(f for _, f in fields)) for t in terms):
+            snip = next((label + s for label, f in fields if (s := _snippet(f, terms))), None)
+            hits.append((p, snip))
+    lines = [_header(data, now), f"「{query}」の検索結果 {len(hits)}件（題名・本文・添付の名前と中身）"]
     for p, snip in hits[:limit]:
         lines += [_line(p, now), f"  一致: {snip or _preview(p.get('text'))}"]
     if not hits:
         lines.append("（一致する連絡はありません）")
+    unread = sum(1 for p in data["posts"].values() for a in p.get("attachments", []) if "text" not in a)
+    if unread:
+        lines.append(f"（中身をまだ読んでいない添付が{unread}件あり、その中身は探せていません。classi texts で読めます）")
     return "\n".join(lines)
 
 

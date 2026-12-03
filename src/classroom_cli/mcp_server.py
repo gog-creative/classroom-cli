@@ -45,7 +45,8 @@ async def list_posts(course: Optional[str] = None, since: Optional[str] = None,
 
 @mcp.tool()
 async def search_posts(query_text: str, course: Optional[str] = None, limit: int = 20) -> str:
-    """投稿の本文・タイトル・コメント・添付のファイル名を部分一致で検索する（空白区切りは AND）。
+    """投稿の本文・タイトル・コメント・資料の名前と中身（PDF・Word などの文字）から探す。
+    全角と半角、大文字と小文字は区別しない。空白で区切った語は、すべて含むものだけ。
     一致した箇所の抜き書きも返す。教科が分かっていれば course（クラス名の一部）を指定すると速い。全文は get_post。"""
     data, note = await _data(course=course)
     return _with(note, query.search(data, query_text, course=course, limit=limit))
@@ -84,12 +85,15 @@ async def download_material(file_id: str) -> str:
 
 @mcp.tool()
 async def refresh(full: bool = False) -> str:
-    """Classroom から今すぐ取り直す。ふだんは自動で取り直すので、呼ぶ必要はあまりない。"""
+    """Classroom から今すぐ取り直す。ふだんは自動で取り直すので、呼ぶ必要はあまりない。
+    あわせて、まだ読んでいない資料の中身を少し（20件まで）読み、検索できるようにする。"""
+    from . import texts
     try:
-        r = await to_thread(syncer.sync, full, 120)
+        r = await to_thread(syncer.sync, full, 120, None, texts.PER_SYNC)
     except Exception as e:
         return f"取り直せませんでした: {e}"
-    return f"取得しました: {r['courses']}クラス / 投稿{r['posts']}件（新しい投稿{r['new']}件）"
+    return (f"取得しました: {r['courses']}クラス / 投稿{r['posts']}件（新しい投稿{r['new']}件）"
+            f" / 資料の中身を{r['texts']}件読みました（未読{r['texts_pending']}件）")
 
 
 async def _classi() -> tuple[dict, str]:
@@ -111,7 +115,8 @@ async def classi_list_posts(group: Optional[str] = None, since: Optional[str] = 
 
 @mcp.tool()
 async def classi_search(query_text: str, group: Optional[str] = None, limit: int = 20) -> str:
-    """Classi の連絡の本文・題名・添付のファイル名を部分一致で検索する（空白区切りは AND）。"""
+    """Classi の連絡の題名・本文・添付の名前と中身（PDF などの文字）から探す。
+    全角と半角、大文字と小文字は区別しない。空白で区切った語は、すべて含むものだけ。"""
     from . import classi_query
     data, note = await _classi()
     return _with(note, classi_query.search(data, query_text, group=group, limit=limit))

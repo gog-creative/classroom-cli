@@ -58,27 +58,33 @@ def _unique(path: Path) -> Path:
     return candidate
 
 
-def download(file_id: str, mime: str = "", name: str = "", out_dir: Path | None = None) -> Path:
+def fetch(page, file_id: str, mime: str = ""):
+    """Drive の中身を取る。(中身, 応答のヘッダ)。Google ドキュメント類は PDF に書き出す。"""
     url = (_EXPORT[mime].format(file_id) if mime in _EXPORT
            else f"https://drive.google.com/uc?export=download&id={file_id}")
-    with store.sync_lock(wait_seconds=120):
-        with browser.logged_in_page() as page:
-            resp = page.context.request.get(url, timeout=300_000, max_redirects=10)
-            host = urlparse(resp.url).hostname or ""
-            if host.startswith("accounts."):
-                raise browser.NeedLogin()
-            if not resp.ok:
-                raise DownloadError(f"Drive が HTTP {resp.status} を返しました（権限が無いか、消えたファイルです）。")
-            ctype = (resp.headers.get("content-type") or "").split(";")[0].strip()
-            if ctype == "text/html":
-                raise DownloadError("ファイルの代わりに画面が返りました。大きいファイルの確認画面か、"
-                                    "権限の無いファイルです。ブラウザで開いてください: "
-                                    f"https://drive.google.com/file/d/{file_id}/view")
-            body = resp.body()
+    resp = page.context.request.get(url, timeout=300_000, max_redirects=10)
+    host = urlparse(resp.url).hostname or ""
+    if host.startswith("accounts."):
+        raise browser.NeedLogin()
+    if not resp.ok:
+        raise DownloadError(f"Drive が HTTP {resp.status} を返しました（権限が無いか、消えたファイルです）。")
+    ctype = (resp.headers.get("content-type") or "").split(";")[0].strip()
+    if ctype == "text/html":
+        raise DownloadError("ファイルの代わりに画面が返りました。大きいファイルの確認画面か、"
+                            "権限の無いファイルです。ブラウザで開いてください: "
+                            f"https://drive.google.com/file/d/{file_id}/view")
+    body = resp.body()
     if len(body) > MAX_BYTES:
         raise DownloadError("大きすぎます。ブラウザで開いてください。")
+    return body, resp.headers
+
+
+def download(file_id: str, mime: str = "", name: str = "", out_dir: Path | None = None) -> Path:
+    with store.sync_lock(wait_seconds=120):
+        with browser.logged_in_page() as page:
+            body, headers = fetch(page, file_id, mime)
     # Classroom が持っている名前（一覧に出ているもの）を優先する。Drive の応答の名前は形式によって化ける
-    filename = name or _filename(resp.headers) or file_id
+    filename = name or _filename(headers) or file_id
     if mime in _EXPORT and not filename.lower().endswith(".pdf"):
         filename += ".pdf"
     out_dir = out_dir or settings.downloads
