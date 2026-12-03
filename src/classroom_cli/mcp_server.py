@@ -92,6 +92,53 @@ async def refresh(full: bool = False) -> str:
     return f"取得しました: {r['courses']}クラス / 投稿{r['posts']}件（新しい投稿{r['new']}件）"
 
 
+async def _classi() -> tuple[dict, str]:
+    from . import classi
+    note = await to_thread(classi.refresh_if_stale)
+    return classi.load(), note
+
+
+@mcp.tool()
+async def classi_list_posts(group: Optional[str] = None, since: Optional[str] = None,
+                            limit: int = 20, offset: int = 0) -> str:
+    """Classi の校内グループの連絡（学校・学年・クラスからのお知らせ）を新しい順に返す。
+    group はグループ名の一部、since は日付（例 '2026-12-01'）でその日以降。全文と添付は classi_get_post。
+    見えるのは取り込みを始めてからの連絡だけ。先頭の「範囲」「注意」を読んで、無いと言い切らないこと。"""
+    from . import classi_query
+    data, note = await _classi()
+    return _with(note, classi_query.list_posts(data, group=group, since=since, limit=limit, offset=offset))
+
+
+@mcp.tool()
+async def classi_search(query_text: str, group: Optional[str] = None, limit: int = 20) -> str:
+    """Classi の連絡の本文・題名・添付のファイル名を部分一致で検索する（空白区切りは AND）。"""
+    from . import classi_query
+    data, note = await _classi()
+    return _with(note, classi_query.search(data, query_text, group=group, limit=limit))
+
+
+@mcp.tool()
+async def classi_get_post(post_id: str) -> str:
+    """Classi の連絡1件の全文と添付（名前と entry_cd）を返す。"""
+    from . import classi_query
+    data, note = await _classi()
+    return _with(note, classi_query.get_post(data, post_id))
+
+
+@mcp.tool()
+async def classi_download(entry_cd: str) -> str:
+    """Classi の連絡の添付（PDF など）を利用者の PC のダウンロードフォルダに保存し、保存先のパスを返す。"""
+    from . import classi
+    from .download import DownloadError
+    try:
+        path = await to_thread(classi.download, entry_cd)
+    except DownloadError as e:
+        return str(e)
+    except Exception as e:
+        return f"保存できませんでした: {e}"
+    return f"保存しました: {path}"
+
+
 def main():
     mcp.run()
 

@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 
 os.environ["CLASSROOM_CLI_HOME"] = tempfile.mkdtemp()
+os.environ["CLASSROOM_CLI_DOWNLOADS"] = tempfile.mkdtemp()
 
 from classroom_cli import query, rpc, store, sync  # noqa: E402
 from classroom_cli.courses import _COLLECT_JS, list_courses  # noqa: E402
@@ -308,3 +309,109 @@ def test_japanese_download_filenames():
     assert _filename({"content-disposition": raw}) == "実験プリント.pdf"
     assert _filename({"content-disposition": 'attachment; filename="plain.pdf"'}) == "plain.pdf"
     assert _safe("第3回：実験/まとめ?.pdf") == "第3回：実験_まとめ_.pdf"
+
+
+def _classi_item(mid, created, group="2026年度 高校全員", text="連絡", attach=None):
+    return {"group": {"id": 1, "name": group},
+            "message": {"id": mid, "created_at": created, "user": {"name": "先生C"}, "type": 1,
+                        "body": {"text": text, "attach": attach or []}, "edited": False,
+                        "comment_count": 0, "is_read": False, "read_count": 99}}
+
+
+def test_classi_merge_and_render():
+    from datetime import datetime
+    from classroom_cli import classi, classi_query
+    data = classi.load()
+    items = [_classi_item(1, "2026-12-01 16:16:12", text="時間割変更のお知らせ",
+                          attach=[{"entry_cd": "E1", "file_name": "時間割.pdf",
+                                   "download_url": "/api/cbank/E1/download"}]),
+             _classi_item(2, "2026-12-02 08:00:00", group="2026年度 2年3組", text="明日は体操服")]
+    now = datetime(2026, 12, 2, 9, 0, tzinfo=rpc.JST)
+    r = classi.merge(data, items, now)
+    assert r == {"fetched": 2, "new": 2, "posts": 2}
+    post = data["posts"]["1"]
+    # タイムゾーン無しの日本時間に +09:00 を付ける。既読の情報は持たない
+    assert post["created_at"] == "2026-12-01T16:16:12+09:00"
+    assert "is_read" not in json.dumps(post) and "read_count" not in json.dumps(post)
+    assert data["gap"] is None
+
+    text = classi_query.list_posts(data)
+    assert text.index("明日は体操服") < text.index("時間割変更")
+    assert "[2年3組]" in text and "2026年度" not in text
+    assert "体操服" not in classi_query.list_posts(data, group="高校")
+    assert "時間割.pdf" in classi_query.search(data, "時間割 変更")
+    assert "entry_cd=E1" in classi_query.get_post(data, "#1")
+    assert classi.find_attachment(data, "E1")[1]["download_url"] == "/api/cbank/E1/download"
+
+
+def test_classi_gap_warning():
+    from datetime import datetime
+    from classroom_cli import classi, classi_query
+    data = json.loads(json.dumps(classi.EMPTY))
+    now = datetime(2026, 12, 10, 9, 0, tzinfo=rpc.JST)
+    classi.merge(data, [_classi_item(1, "2026-12-01 10:00:00")], now)
+    # 初回は前が無いので注意を出さない。2回目に25件すべてが知らない連絡なら、その前を取りこぼしたかもしれない
+    full = [_classi_item(100 + i, f"2026-12-0{5 + i // 10} {10 + i % 10}:00:00") for i in range(25)]
+    classi.merge(data, full, now)
+    assert data["gap"]["before"] == "2026-12-05T10:00:00+09:00"
+    assert "取りこぼし" in classi_query.list_posts(data)
+    # 一部でも知っている連絡が入っていれば、つながっている
+    data2 = json.loads(json.dumps(classi.EMPTY))
+    classi.merge(data2, full[:1], now)
+    classi.merge(data2, full, now)
+    assert data2["gap"] is None
+
+
+def test_classi_sso_and_cookie_reuse():
+    """偽の Classi で、Google のポップアップから入る流れと、2回目に入り直さないことを確かめる。"""
+    from classroom_cli import browser, classi
+    logins = []
+
+    def handle(route):
+        url, cookie = route.request.url, route.request.headers.get("cookie") or ""
+        signed_in = "sess=1" in cookie
+        if url.startswith("https://accounts.google.com/"):
+            route.fulfill(content_type="text/html", body="""<meta charset="utf-8"><ul><li>
+              <button onclick="location='https://platform.classi.jp/callback'">学校のアカウント</button></li></ul>""")
+        elif url.endswith("/callback"):
+            logins.append(1)
+            # 閉じると消える Cookie（期限なし）で持つ
+            route.fulfill(content_type="text/html", headers={"set-cookie": "sess=1; Path=/; Secure"},
+                          body="<script>opener.location.href='https://platform.classi.jp/'; window.close()</script>")
+        elif url.endswith("/api/user/info"):
+            route.fulfill(status=200 if signed_in else 401, body="{}")
+        elif url.endswith(classi.NEWMESSAGES):
+            route.fulfill(status=200 if signed_in else 401, content_type="application/json",
+                          body=json.dumps([_classi_item(7, "2026-12-03 07:30:00", text="本日の連絡", attach=[
+                              {"entry_cd": "E7", "file_name": "時間割/変更.pdf",
+                               "download_url": "https://platform.classi.jp/api/cbank/E7/download"}])]))
+        else:
+            route.fulfill(content_type="text/html", body="""<meta charset="utf-8">
+              <button onclick="window.open('https://accounts.google.com/o/oauth2/accountchooser')">Googleのアカウント</button>""")
+
+    orig = browser._launch
+
+    def launch(pw, headless):
+        context = orig(pw, headless)
+        context.route("https://platform.classi.jp/**", handle)
+        context.route("https://accounts.google.com/**", handle)
+        return context
+
+    browser._launch = launch
+    try:
+        r = classi.sync()
+        assert r["new"] == 1 and logins == [1]
+        assert "本日の連絡" in classi.load()["posts"]["7"]["text"]
+        assert settings_cookie_saved()
+        # 2回目はブラウザを開き直しても、書き出した Cookie で入れるので Google を通らない
+        classi.sync()
+        assert logins == [1]
+        # 添付のダウンロード（page.request）は route を通らないので、ここでは試せない
+        assert classi.find_attachment(classi.load(), "E7")[1]["name"] == "時間割/変更.pdf"
+    finally:
+        browser._launch = orig
+
+
+def settings_cookie_saved():
+    from classroom_cli.config import settings
+    return any(c["name"] == "sess" for c in json.loads(settings.classi_cookie_file.read_text()))

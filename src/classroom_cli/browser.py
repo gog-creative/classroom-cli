@@ -138,6 +138,16 @@ def _has_courses(page) -> bool:
 
 
 @contextmanager
+def open_context(headless: bool = True):
+    with sync_playwright() as pw:
+        context = _launch(pw, headless=headless)
+        try:
+            yield context
+        finally:
+            context.close()
+
+
+@contextmanager
 def logged_in_page(headless: bool = True):
     with sync_playwright() as pw:
         context = _launch(pw, headless=headless)

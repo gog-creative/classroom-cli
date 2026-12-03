@@ -37,6 +37,14 @@ class Settings:
         return self.home / "browser-profile"
 
     @property
+    def classi_file(self) -> Path:
+        return self.home / "classi.json"
+
+    @property
+    def classi_cookie_file(self) -> Path:
+        return self.home / "classi-cookies.json"
+
+    @property
     def lock_file(self) -> Path:
         return self.home / "sync.lock"
 

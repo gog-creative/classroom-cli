@@ -120,7 +120,8 @@ def cmd_download(args):
 
 def cmd_where(args):
     print(f"データ: {settings.data_file}")
-    print(f"ブラウザのログイン情報: {settings.profile_dir}")
+    print(f"Classi のデータ: {settings.classi_file}")
+    print(f"ブラウザのログイン情報: {settings.profile_dir}（Classi の分は {settings.classi_cookie_file}）")
     print(f"ダウンロード先: {settings.downloads}")
 
 

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "classroom-cli"
 version = "0.1.0"
-description = "自分の Google Classroom のお知らせと資料を、手元で読む・探すための CLI と MCP サーバー"
+description = "自分の Google Classroom のお知らせと資料、Classi の校内グループの連絡を、手元で読む・探すための CLI と MCP サーバー"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -19,6 +19,7 @@ dependencies = [
 [project.scripts]
 classroom = "classroom_cli.cli:main"
 classroom-mcp = "classroom_cli.mcp_server:main"
+classi = "classroom_cli.classi_cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/classroom_cli"]

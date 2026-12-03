@@ -1,9 +1,10 @@
 # classroom-cli
 
 自分の Google Classroom の**お知らせ**と**資料**を、全部のクラスをまとめて手元で読む・探すための道具。
+Classi の**校内グループの連絡**も読める（`classi` コマンド）。
 コマンドとしても、Claude などの AI から使う MCP サーバーとしても動く。
 
-- Classroom には一切書き込まない（読むだけ）。
+- Classroom にも Classi にも一切書き込まない（読むだけ）。
 - パスワードは保存しない。最初に1回、開いたブラウザで自分でログインする。以後はそのログイン状態を使う。
 - 取ってきた内容は自分の PC の中にだけ置く。
 
@@ -57,6 +58,31 @@ classroom where                   # データの置き場所
 選んでいないクラスも、指定して聞けば取りに行く。取り直したくないときは `classroom --offline news`。
 ダウンロードしたファイルは `ダウンロード\classroom` に入る。Google ドキュメント・スライドは PDF になる。
 
+## Classi の校内グループの連絡
+
+Classi には学校の Google アカウントで入るので、`classroom login` が済んでいれば別のログインは要らない
+（初回に自動で「Googleのアカウント」から入る）。
+
+```powershell
+classi news                       # 校内グループの連絡を新しい順に
+classi news -g 2年                 # グループ名の一部で絞る
+classi show 1234567               # 連絡1件の全文と添付
+classi search 時間割 変更           # 検索（本文・題名・添付のファイル名）
+classi download 2a5b...           # 添付をダウンロード（entry_cd は show に出る）
+classi sync                       # 今すぐ取り直す
+classi login                      # 自動で入れないときだけ。開いたブラウザで自分で入る
+```
+
+- 読むのは新着一覧だけで、個々の連絡の画面は開かない。一覧を読むだけでは既読は付かない。
+  ただし、**まだ読んでいない連絡の添付をダウンロードしたときに既読が付くかは確かめていない。**
+- 「見ました」・いいね・コメント・通知の設定には触らない。
+- Classi のログインはブラウザを閉じると消えるので、ログイン情報を `classi-cookies.json` に書き出して次に使う。
+  毎回入り直すと、Classi のログイン履歴（直近10件しか見えない）がこの道具のログインで埋まってしまうため。
+- **Classi の新着一覧は全グループ合わせて25件しか返らない。** さかのぼる方法は見つけていないので、
+  見えるのは使い始めてからの連絡だけ。しばらく使わずに25件を超えると、その間の古い方を取りこぼす
+  （取りこぼしたかもしれないときは、一覧の先頭に注意が出る）。気になるなら、Windows のタスク スケジューラで
+  `classi sync` を1日に何回か動かしておく。
+
 ## AI から使う（MCP）
 
 **Claude Code** なら:
@@ -83,17 +109,17 @@ where.exe classroom-mcp
 ```
 
 AI が使える道具: `list_courses` / `list_posts` / `search_posts` / `get_post` / `find_materials` /
-`download_material` / `refresh`。
+`download_material` / `refresh`。Classi は `classi_list_posts` / `classi_search` / `classi_get_post` / `classi_download`。
 
 ## 置き場所
 
 | もの | 場所 |
 |---|---|
-| 取ってきた内容 | `%LOCALAPPDATA%\classroom-cli\data.json` |
-| ブラウザのログイン状態 | `%LOCALAPPDATA%\classroom-cli\browser-profile\`（**Cookie が入っている。人に渡さない**） |
-| ダウンロード | `%USERPROFILE%\Downloads\classroom\` |
+| 取ってきた内容 | `%LOCALAPPDATA%\classroom-cli\data.json`（Classi は `classi.json`） |
+| ブラウザのログイン状態 | `%LOCALAPPDATA%\classroom-cli\browser-profile\` と `classi-cookies.json`（**Cookie が入っている。人に渡さない**） |
+| ダウンロード | `%USERPROFILE%\Downloads\classroom\`（Classi の添付はその中の `classi\`） |
 
-ログアウトしたいときは `browser-profile` フォルダを消す。
+ログアウトしたいときは `browser-profile` フォルダと `classi-cookies.json` を消す。
 
 ## 設定（環境変数、なくてよい）
 
