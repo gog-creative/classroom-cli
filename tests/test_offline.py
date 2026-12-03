@@ -471,3 +471,19 @@ def test_classi_sso_and_cookie_reuse():
 def settings_cookie_saved():
     from classroom_cli.config import settings
     return any(c["name"] == "sess" for c in json.loads(settings.classi_cookie_file.read_text()))
+
+
+def test_classi_fills_gap_before_stopping():
+    from datetime import datetime
+    from classroom_cli import classi
+    data = json.loads(json.dumps(classi.EMPTY))
+    now = datetime(2026, 11, 30, 12, 0, tzinfo=rpc.JST)
+    fake = FakeClassi({1: _history(1, "高校全員", 95)})
+    classi._sync(fake, data, now)
+    # 14〜30日前の連絡が手元から抜けている。14日以内の連絡が手元にあるだけでは止まらない
+    missing = [pid for pid, p in data["posts"].items() if "2026-10-31" <= p["created_at"][:10] <= "2026-11-16"]
+    for pid in missing:
+        del data["posts"][pid]
+    fake.pages = []
+    r = classi._sync(fake, data, now)
+    assert fake.pages == [(1, 1), (1, 2)] and r["new"] == len(missing) and len(data["posts"]) == 95

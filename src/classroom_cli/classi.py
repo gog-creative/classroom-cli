@@ -263,12 +263,12 @@ def sync_group(fetch, data: dict, group: dict, now: datetime) -> int:
             break
         info = (res or {}).get("group") or group
         got = [to_post({"group": info, "message": m}) for m in messages]
-        page_new = sum(1 for p in got if p["id"] not in posts)
+        # 読み直す期間より前の連絡が、もう手元にあったら、その先も手元にある
+        reached = any(p["id"] in posts and (p["created_at"] or "") < recheck_from for p in got)
+        new += sum(1 for p in got if p["id"] not in posts)
         posts.update((p["id"], p) for p in got)
-        new += page_new
         oldest = min(p["created_at"] or "" for p in got)
-        # 手元にある連絡が混ざり始め、読み直す期間も過ぎたら、その先は手元にある
-        if state["complete"] and page_new < len(got) and oldest < recheck_from:
+        if state["complete"] and reached:
             break
         if page % 10 == 0:
             log.info(f"  {state['name']}: {page}ページ目（{oldest[:10]} まで）")
