@@ -21,7 +21,7 @@ def cmd_login(args):
 
 def cmd_sync(args):
     r = classi.sync(wait_seconds=30)
-    print(f"取得しました: 新着{r['fetched']}件のうち新しい連絡{r['new']}件 / 保存{r['posts']}件")
+    print(f"取得しました: {r['groups']}グループ / 新しい連絡{r['new']}件 / 保存{r['posts']}件")
 
 
 def cmd_news(args):

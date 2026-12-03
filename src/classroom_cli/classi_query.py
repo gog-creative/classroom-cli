@@ -19,15 +19,12 @@ def _group(name: str) -> str:
 
 def _header(data: dict, now: datetime) -> str:
     today = f"{now.year}-{now.month:02d}-{now.day:02d}({_WEEKDAYS[now.weekday()]}) {now.strftime('%H:%M')}"
-    lines = [f"Classi 校内グループ / 今日={today} / データ最終更新={_ago(data.get('fetched_at'), now)}"
+    lines = [f"Classi 校内グループ（今年度に参加しているグループ） / 今日={today} / データ最終更新={_ago(data.get('fetched_at'), now)}"
              f" / 保存{len(data['posts'])}件"]
-    dates = [p["created_at"] for p in data["posts"].values() if p.get("created_at")]
-    if dates:
-        lines.append(f"範囲: 取り込みを始めた {min(dates)[:10]} 以降の連絡だけ（それより前は見えない）")
-    gap = data.get("gap")
-    if gap:
-        lines.append(f"注意: 取得の間が空いたため、{gap['before'][:16].replace('T', ' ')} より前の連絡に"
-                     "取りこぼしがあるかもしれません（Classi の新着一覧は25件しか返らない）")
+    pending = [g["name"] for g in data.get("groups", {}).values() if not g.get("complete")]
+    if pending:
+        lines.append("注意: 「" + "」「".join(pending) + "」は過去の連絡をまだ読み切っていません"
+                     "（次の取得で続きを読みます）")
     return "\n".join(lines)
 
 

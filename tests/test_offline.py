@@ -1,5 +1,6 @@
 """Google につながずに確かめられる部分の試験。python -m pytest tests"""
 import json
+import re
 import os
 import tempfile
 from pathlib import Path
@@ -311,55 +312,104 @@ def test_japanese_download_filenames():
     assert _safe("第3回：実験/まとめ?.pdf") == "第3回：実験_まとめ_.pdf"
 
 
-def _classi_item(mid, created, group="2026年度 高校全員", text="連絡", attach=None):
-    return {"group": {"id": 1, "name": group},
+def _classi_item(mid, created, group="2026年度 高校全員", text="連絡", attach=None, gid=1):
+    return {"group": {"id": gid, "name": group},
             "message": {"id": mid, "created_at": created, "user": {"name": "先生C"}, "type": 1,
                         "body": {"text": text, "attach": attach or []}, "edited": False,
                         "comment_count": 0, "is_read": False, "read_count": 99}}
 
 
-def test_classi_merge_and_render():
+class FakeClassi:
+    """グループの一覧と、グループごとの連絡（新しい順、20件ずつ）を返す。読んだページを記録する。"""
+    def __init__(self, groups):
+        self.groups = groups  # {gid: (name, [item, ...] 新しい順)}
+        self.pages = []
+        self.fail_at = None
+
+    def __call__(self, path):
+        if path == "/api/v2/groups/":
+            return {"groups": [{"id": gid, "name": name, "unread": 0} for gid, (name, _) in self.groups.items()]}
+        gid, page = re.match(r"/api/v2/groups/(\d+)/messages\?page=(\d+)", path).groups()
+        gid, page = int(gid), int(page)
+        if self.fail_at == (gid, page):
+            raise RuntimeError("通信が切れた")
+        self.pages.append((gid, page))
+        name, items = self.groups[gid]
+        chunk = items[(page - 1) * 20:page * 20]
+        if not chunk:
+            return {"group": {"id": gid, "name": name}}
+        return {"group": {"id": gid, "name": name}, "messages": [i["message"] for i in chunk]}
+
+
+def _history(gid, name, n, newest_day=30):
+    from datetime import date, timedelta
+    end = date(2026, 11, newest_day)
+    return (name, [_classi_item(gid * 10000 + n - i, f"{end - timedelta(days=i)} 10:00:00", group=name, gid=gid)
+                   for i in range(n)])
+
+
+def test_classi_sync_and_render():
     from datetime import datetime
     from classroom_cli import classi, classi_query
-    data = classi.load()
-    items = [_classi_item(1, "2026-12-01 16:16:12", text="時間割変更のお知らせ",
-                          attach=[{"entry_cd": "E1", "file_name": "時間割.pdf",
-                                   "download_url": "/api/cbank/E1/download"}]),
-             _classi_item(2, "2026-12-02 08:00:00", group="2026年度 2年3組", text="明日は体操服")]
-    now = datetime(2026, 12, 2, 9, 0, tzinfo=rpc.JST)
-    r = classi.merge(data, items, now)
-    assert r == {"fetched": 2, "new": 2, "posts": 2}
+    data = json.loads(json.dumps(classi.EMPTY))
+    fake = FakeClassi({1: ("2026年度 高校全員", [
+        _classi_item(2, "2026-12-02 08:00:00", text="明日は体操服"),
+        _classi_item(1, "2026-12-01 16:16:12", text="時間割変更のお知らせ",
+                     attach=[{"entry_cd": "E1", "file_name": "時間割.pdf", "download_url": "/api/cbank/E1/download"}])]),
+                       2: ("2026年度 2年3組", [_classi_item(5, "2026-11-20 08:00:00", group="2026年度 2年3組",
+                                                           text="面談の日程", gid=2)])})
+    r = classi._sync(fake, data, datetime(2026, 12, 2, 9, 0, tzinfo=rpc.JST))
+    assert r == {"groups": 2, "new": 3, "posts": 3}
     post = data["posts"]["1"]
     # タイムゾーン無しの日本時間に +09:00 を付ける。既読の情報は持たない
-    assert post["created_at"] == "2026-12-01T16:16:12+09:00"
+    assert post["created_at"] == "2026-12-01T16:16:12+09:00" and post["group_id"] == "1"
     assert "is_read" not in json.dumps(post) and "read_count" not in json.dumps(post)
-    assert data["gap"] is None
 
     text = classi_query.list_posts(data)
-    assert text.index("明日は体操服") < text.index("時間割変更")
-    assert "[2年3組]" in text and "2026年度" not in text
-    assert "体操服" not in classi_query.list_posts(data, group="高校")
+    assert text.index("明日は体操服") < text.index("時間割変更") < text.index("面談")
+    assert "[2年3組]" in text and "2026年度" not in text and "注意" not in text
+    assert "面談" not in classi_query.list_posts(data, group="高校")
     assert "時間割.pdf" in classi_query.search(data, "時間割 変更")
     assert "entry_cd=E1" in classi_query.get_post(data, "#1")
     assert classi.find_attachment(data, "E1")[1]["download_url"] == "/api/cbank/E1/download"
 
 
-def test_classi_gap_warning():
+def test_classi_reads_history_once_then_only_new():
     from datetime import datetime
     from classroom_cli import classi, classi_query
     data = json.loads(json.dumps(classi.EMPTY))
-    now = datetime(2026, 12, 10, 9, 0, tzinfo=rpc.JST)
-    classi.merge(data, [_classi_item(1, "2026-12-01 10:00:00")], now)
-    # 初回は前が無いので注意を出さない。2回目に25件すべてが知らない連絡なら、その前を取りこぼしたかもしれない
-    full = [_classi_item(100 + i, f"2026-12-0{5 + i // 10} {10 + i % 10}:00:00") for i in range(25)]
-    classi.merge(data, full, now)
-    assert data["gap"]["before"] == "2026-12-05T10:00:00+09:00"
-    assert "取りこぼし" in classi_query.list_posts(data)
-    # 一部でも知っている連絡が入っていれば、つながっている
-    data2 = json.loads(json.dumps(classi.EMPTY))
-    classi.merge(data2, full[:1], now)
-    classi.merge(data2, full, now)
-    assert data2["gap"] is None
+    now = datetime(2026, 11, 30, 12, 0, tzinfo=rpc.JST)
+    fake = FakeClassi({1: _history(1, "高校全員", 95)})
+    # 初回は最後のページ（空）まで読む
+    classi._sync(fake, data, now)
+    assert fake.pages == [(1, p) for p in range(1, 7)] and len(data["posts"]) == 95
+    assert data["groups"]["1"]["complete"]
+
+    # 2回目: 新しい連絡が3件。14日より古い所まで読み直したら止まる（1ページ20件 = 20日分）
+    fake.groups[1] = _history(1, "高校全員", 98, newest_day=30)
+    fake.pages = []
+    r = classi._sync(fake, data, now)
+    assert r["new"] == 3 and fake.pages == [(1, 1)]
+
+
+def test_classi_interrupted_history_resumes():
+    from datetime import datetime
+    from classroom_cli import classi, classi_query
+    data = json.loads(json.dumps(classi.EMPTY))
+    now = datetime(2026, 11, 30, 12, 0, tzinfo=rpc.JST)
+    fake = FakeClassi({1: _history(1, "高校全員", 95)})
+    fake.fail_at = (1, 3)
+    try:
+        classi._sync(fake, data, now)
+    except RuntimeError:
+        pass
+    assert not data["groups"]["1"]["complete"] and len(data["posts"]) == 40
+    assert "読み切っていません" in classi_query.list_posts(data)
+    # 次は手元にある連絡で止まらず、最後まで読む
+    fake.fail_at, fake.pages = None, []
+    classi._sync(fake, data, now)
+    assert fake.pages == [(1, p) for p in range(1, 7)] and len(data["posts"]) == 95
+    assert "読み切っていません" not in classi_query.list_posts(data)
 
 
 def test_classi_sso_and_cookie_reuse():
@@ -380,11 +430,17 @@ def test_classi_sso_and_cookie_reuse():
                           body="<script>opener.location.href='https://platform.classi.jp/'; window.close()</script>")
         elif url.endswith("/api/user/info"):
             route.fulfill(status=200 if signed_in else 401, body="{}")
-        elif url.endswith(classi.NEWMESSAGES):
+        elif url.endswith(classi.GROUPS):
             route.fulfill(status=200 if signed_in else 401, content_type="application/json",
-                          body=json.dumps([_classi_item(7, "2026-12-03 07:30:00", text="本日の連絡", attach=[
-                              {"entry_cd": "E7", "file_name": "時間割/変更.pdf",
-                               "download_url": "https://platform.classi.jp/api/cbank/E7/download"}])]))
+                          body=json.dumps({"groups": [{"id": 1, "name": "高校全員", "unread": 0}]}))
+        elif "/messages?page=" in url:
+            item = _classi_item(7, "2026-12-03 07:30:00", text="本日の連絡", attach=[
+                {"entry_cd": "E7", "file_name": "時間割/変更.pdf",
+                 "download_url": "https://platform.classi.jp/api/cbank/E7/download"}])
+            page = {"group": item["group"]}
+            if url.endswith("page=1"):
+                page["messages"] = [item["message"]]
+            route.fulfill(status=200 if signed_in else 401, content_type="application/json", body=json.dumps(page))
         else:
             route.fulfill(content_type="text/html", body="""<meta charset="utf-8">
               <button onclick="window.open('https://accounts.google.com/o/oauth2/accountchooser')">Googleのアカウント</button>""")

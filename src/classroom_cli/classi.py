@@ -14,7 +14,7 @@ import json
 import os
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 from urllib.parse import urlparse
 
@@ -26,11 +26,12 @@ from .rpc import JST
 from .store import sync_lock
 
 HOME_URL = "https://platform.classi.jp/"
-NEWMESSAGES = "/api/v2/groups/newmessages"
-# 新着一覧は全グループ合わせて25件しか返らない。さかのぼる方法はまだ見つけていない
-NEWMESSAGES_SIZE = 25
+GROUPS = "/api/v2/groups/"
+# 編集とコメント数の変化を拾うため、毎回この日数ぶんは読み直す
+RECHECK_DAYS = 14
 
-EMPTY = {"posts": {}, "fetched_at": None, "gap": None}
+# groups: {"<グループID>": {"name", "complete"}}。complete はいちばん古い連絡まで一度読み切ったか
+EMPTY = {"posts": {}, "groups": {}, "fetched_at": None}
 
 
 class LoginFailed(RuntimeError):
@@ -222,6 +223,7 @@ def to_post(item: dict) -> dict:
     post = {
         "id": str(m["id"]),
         "group": group.get("name") or "",
+        "group_id": str(group.get("id") or ""),
         "created_at": _jst(m.get("created_at")),
         "sender": (m.get("user") or {}).get("name") or "",
         "type": m.get("type"),
@@ -240,20 +242,52 @@ def to_post(item: dict) -> dict:
     return post
 
 
-def merge(data: dict, items: list[dict], now: datetime) -> dict:
-    """新着一覧を手元のデータに足す。新着から外れた投稿も消さずに残す。"""
+def sync_group(fetch, data: dict, group: dict, now: datetime) -> int:
+    """グループの連絡を新しい方から読み、手元にある範囲までたどり着いたら止める。新しく増えた件数を返す。
+
+    初回（complete でないとき）は、いちばん古い連絡まで読む。途中で止まっても complete にならないので、
+    次の取得で続きから読み直す。
+    """
+    gid = str(group["id"])
     posts = data["posts"]
-    had_posts = bool(posts)
-    got = [to_post(item) for item in items]
-    new = [p for p in got if p["id"] not in posts]
-    for p in got:
-        posts[p["id"]] = p
-    # 一覧がいっぱいで、しかも全部が知らない投稿なら、その前にも知らない投稿があったかもしれない
-    if had_posts and len(got) >= NEWMESSAGES_SIZE and len(new) == len(got):
-        data["gap"] = {"found_at": now.isoformat(),
-                       "before": min((p["created_at"] or "") for p in got)}
+    state = data["groups"].setdefault(gid, {"name": group.get("name") or "", "complete": False})
+    state["name"] = group.get("name") or state["name"]
+    recheck_from = (now - timedelta(days=RECHECK_DAYS)).isoformat()
+    new = 0
+    page = 1
+    while True:
+        res = fetch(f"{GROUPS}{gid}/messages?page={page}")
+        messages = (res or {}).get("messages") or []
+        if not messages:
+            state["complete"] = True
+            break
+        info = (res or {}).get("group") or group
+        got = [to_post({"group": info, "message": m}) for m in messages]
+        page_new = sum(1 for p in got if p["id"] not in posts)
+        posts.update((p["id"], p) for p in got)
+        new += page_new
+        oldest = min(p["created_at"] or "" for p in got)
+        # 手元にある連絡が混ざり始め、読み直す期間も過ぎたら、その先は手元にある
+        if state["complete"] and page_new < len(got) and oldest < recheck_from:
+            break
+        if page % 10 == 0:
+            log.info(f"  {state['name']}: {page}ページ目（{oldest[:10]} まで）")
+        page += 1
+    return new
+
+
+def _sync(fetch, data: dict, now: datetime) -> dict:
+    groups = (fetch(GROUPS) or {}).get("groups") or []
+    if not groups:
+        raise RuntimeError("Classi の校内グループが1つも見つかりませんでした。")
+    new = 0
+    for group in groups:
+        first = not data["groups"].get(str(group["id"]), {}).get("complete")
+        if first:
+            log.info(f"Classi「{group.get('name')}」の過去の連絡を最初から読んでいます（初回だけ、数十秒〜1分）…")
+        new += sync_group(fetch, data, group, now)
     data["fetched_at"] = now.isoformat()
-    return {"fetched": len(got), "new": len(new), "posts": len(posts)}
+    return {"groups": len(groups), "new": new, "posts": len(data["posts"])}
 
 
 def sync(wait_seconds: float = 0) -> dict:
@@ -262,11 +296,11 @@ def sync(wait_seconds: float = 0) -> dict:
         with browser.open_context() as context:
             try:
                 page = ensure_page(context)
-                items = get_json(page, NEWMESSAGES)
+                result = _sync(lambda path: get_json(page, path), data,
+                               datetime.now(JST).replace(microsecond=0))
             finally:
                 _save_cookies(context)
-        result = merge(data, items, datetime.now(JST).replace(microsecond=0))
-        save(data)
+                save(data)
         return result
 
 

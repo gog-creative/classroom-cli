@@ -103,7 +103,7 @@ async def classi_list_posts(group: Optional[str] = None, since: Optional[str] = 
                             limit: int = 20, offset: int = 0) -> str:
     """Classi の校内グループの連絡（学校・学年・クラスからのお知らせ）を新しい順に返す。
     group はグループ名の一部、since は日付（例 '2026-12-01'）でその日以降。全文と添付は classi_get_post。
-    見えるのは取り込みを始めてからの連絡だけ。先頭の「範囲」「注意」を読んで、無いと言い切らないこと。"""
+    対象は今年度に参加しているグループ。先頭に「注意」があれば、まだ読み切っていない範囲がある。"""
     from . import classi_query
     data, note = await _classi()
     return _with(note, classi_query.list_posts(data, group=group, since=since, limit=limit, offset=offset))
